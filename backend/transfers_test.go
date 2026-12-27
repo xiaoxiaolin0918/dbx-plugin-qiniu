@@ -274,4 +274,30 @@ func TestUILinkAndBuckets(t *testing.T) {
 	if pluginError := failRPC(t, p, "qiniu/link", map[string]any{"key": "docs/a.txt", "expires_secs": 5}); !strings.Contains(pluginError.Message, "expires_secs") {
 		t.Errorf("expiry bounds: %v", pluginError)
 	}
+
+	// Domains are bucket-scoped: the connection domain serves its default
+	// bucket only; other buckets fall back to their bound domains, and an
+	// explicit domain still wins.
+	fake.put("bucket-b", "x.txt", "x", "text/plain")
+	connPlugin := &plugin{clients: map[string]*qiniuClient{"c1": newTestClient(t, fake, connectionConfig{domain: "conn.example.com"})}}
+	link = mustRPC(t, connPlugin, "qiniu/link", map[string]any{"key": "docs/a.txt"})
+	if !strings.HasPrefix(link["url"].(string), "https://conn.example.com/docs/a.txt") {
+		t.Errorf("default bucket must use the connection domain: %+v", link)
+	}
+	link = mustRPC(t, connPlugin, "qiniu/link", map[string]any{"bucket": "bucket-b", "key": "x.txt"})
+	if link["url"] != "https://cdn.example.com/x.txt" {
+		t.Errorf("other buckets must use their bound domain, got %+v", link)
+	}
+	link = mustRPC(t, connPlugin, "qiniu/link", map[string]any{"bucket": "bucket-b", "key": "x.txt", "domain": "other.example.com"})
+	if link["url"] != "https://other.example.com/x.txt" {
+		t.Errorf("explicit domain must win: %+v", link)
+	}
+	buckets = mustRPC(t, connPlugin, "qiniu/buckets", map[string]any{})
+	list, _ = buckets["buckets"].([]any)
+	for _, entry := range list {
+		item := entry.(map[string]any)
+		if item["name"] == "bucket-a" && len(item["domains"].([]any)) == 0 {
+			t.Errorf("bucket list should carry bound domains: %+v", item)
+		}
+	}
 }

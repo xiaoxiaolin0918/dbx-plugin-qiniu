@@ -74,6 +74,9 @@ type qiniuClient struct {
 
 	privateMu       sync.Mutex
 	privateByBucket map[string]bool
+
+	domainsMu       sync.RWMutex
+	domainsByBucket map[string][]storage.DomainInfo
 }
 
 func parseConnectionConfig(values map[string]any) (connectionConfig, *dbxpluginsdk.PluginError) {
@@ -193,6 +196,7 @@ func newQiniuClient(configuration connectionConfig) *qiniuClient {
 		httpClient:      httpClient,
 		regionByBucket:  map[string]*storage.Region{},
 		privateByBucket: map[string]bool{},
+		domainsByBucket: map[string][]storage.DomainInfo{},
 	}
 }
 
@@ -355,10 +359,53 @@ func (c *qiniuClient) isPrivate(ctx context.Context, bucket string) (bool, error
 }
 
 func (c *qiniuClient) bucketDomains(ctx context.Context, bucket string) ([]storage.DomainInfo, error) {
+	c.domainsMu.RLock()
+	cached, known := c.domainsByBucket[bucket]
+	c.domainsMu.RUnlock()
+	if known {
+		return cached, nil
+	}
 	domains, err := runWithContext(ctx, func() ([]storage.DomainInfo, error) {
 		return c.bm.ListBucketDomains(bucket)
 	})
-	return domains, wrapCall("list bucket domains failed", err)
+	if err != nil {
+		return nil, wrapCall("list bucket domains failed", err)
+	}
+	c.domainsMu.Lock()
+	c.domainsByBucket[bucket] = domains
+	c.domainsMu.Unlock()
+	return domains, nil
+}
+
+// resolveDomain picks the access domain for one bucket. Domains belong to
+// buckets, not connections: an explicit argument wins; the connection's
+// domain only applies to its default bucket; every other bucket uses the
+// first domain bound to it. An empty result means no domain is known.
+func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit != "" {
+		domain := normalizeDomain(explicit)
+		if domain == "" {
+			return "", fmt.Errorf("domain must be a host name such as cdn.example.com")
+		}
+		return domain, nil
+	}
+	if bucket == c.cfg.bucket && c.cfg.domain != "" {
+		return c.cfg.domain, nil
+	}
+	if domains, err := c.bucketDomains(ctx, bucket); err == nil {
+		for _, info := range domains {
+			if info.Domain != "" {
+				return info.Domain, nil
+			}
+		}
+	}
+	if c.cfg.domain != "" {
+		// The connection domain is a safe last resort: it only ever
+		// overrides a failed domain lookup, never a bound domain.
+		return c.cfg.domain, nil
+	}
+	return "", nil
 }
 
 func (c *qiniuClient) bucketQuota(ctx context.Context, bucket string) (storage.BucketQuota, error) {

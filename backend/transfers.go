@@ -428,7 +428,12 @@ func (p *plugin) downloadOpen(values map[string]any) (any, *dbxpluginsdk.PluginE
 		return nil, remoteError(fmt.Sprintf("Qiniu object not found: %s/%s", bucket, key))
 	}
 	info := stats[0].Data
-	body, contentType, _, err := client.openObject(ctx, bucket, key, client.cfg.domain, "")
+	domain, err := client.resolveDomain(ctx, bucket, "")
+	if err != nil {
+		cancel()
+		return nil, remoteError(err.Error())
+	}
+	body, contentType, _, err := client.openObject(ctx, bucket, key, domain, "")
 	if err != nil {
 		cancel()
 		return nil, remoteError(err.Error())

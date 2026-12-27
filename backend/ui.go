@@ -23,7 +23,19 @@ func (p *plugin) uiBuckets(values map[string]any) (any, *dbxpluginsdk.PluginErro
 	}
 	items := make([]map[string]any, 0, len(buckets))
 	for _, bucket := range buckets {
-		items = append(items, map[string]any{"name": bucket, "default": bucket == client.cfg.bucket})
+		item := map[string]any{"name": bucket, "default": bucket == client.cfg.bucket}
+		// Best effort: a bucket without a resolvable domain keeps an empty
+		// list and the link builder reports it on demand.
+		if domains, err := client.bucketDomains(ctx, bucket); err == nil {
+			names := make([]string, 0, len(domains))
+			for _, info := range domains {
+				if info.Domain != "" {
+					names = append(names, info.Domain)
+				}
+			}
+			item["domains"] = names
+		}
+		items = append(items, item)
 	}
 	return map[string]any{
 		"buckets":  items,
@@ -55,19 +67,14 @@ func (p *plugin) uiLink(values map[string]any) (any, *dbxpluginsdk.PluginError) 
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second).Unix()
 	ctx, cancel := filesystemContext()
 	defer cancel()
-	domain, err := argDomain(client, values, false)
+	// Domains are bound per bucket: explicit argument, the connection's
+	// domain on its default bucket, otherwise the bucket's bound domains.
+	domain, err := client.resolveDomain(ctx, bucket, stringValue(values["domain"]))
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
 	if domain == "" {
-		domains, err := client.bucketDomains(ctx, bucket)
-		if err != nil {
-			return nil, remoteError(err.Error())
-		}
-		if len(domains) == 0 {
-			return nil, remoteError("the bucket has no bound domain; set an access domain on the connection")
-		}
-		domain = domains[0].Domain
+		return nil, remoteError("the bucket has no bound domain; set an access domain on the connection")
 	}
 	private, err := client.isPrivate(ctx, bucket)
 	if err != nil {

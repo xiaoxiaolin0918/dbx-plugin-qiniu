@@ -82,8 +82,9 @@ func argBool(args map[string]any, key string, fallback bool) (bool, error) {
 	return value, nil
 }
 
-// argDomain resolves the access domain: an explicit argument wins over the
-// connection's configured domain. An invalid explicit value is an error.
+// argDomain resolves the access domain for the share tools, which carry no
+// bucket: an explicit argument wins over the connection's configured
+// domain. An invalid explicit value is an error.
 func argDomain(client *qiniuClient, args map[string]any, required bool) (string, error) {
 	raw := strings.TrimSpace(stringValue(args["domain"]))
 	if raw == "" {
@@ -360,7 +361,7 @@ func mcpGetObject(ctx context.Context, client *qiniuClient, args map[string]any)
 	if err != nil {
 		return mcpErrorResult(err.Error())
 	}
-	domain, err := argDomain(client, args, false)
+	domain, err := client.resolveDomain(ctx, bucket, stringValue(args["domain"]))
 	if err != nil {
 		return mcpErrorResult(err.Error())
 	}

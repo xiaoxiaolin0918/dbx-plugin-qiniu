@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "io.github.xiaoxiaolin.qiniu",
   "name": "Qiniu Kodo",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "publisher": "xiaoxiaolin",
   "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider whose workbench browses buckets and objects with folder navigation, text and image preview, chunked upload and download, drag-and-drop folders, rename, move, delete and shareable links, plus MCP/AI tools for the same operations, bucket info and CDN refresh.",
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
@@ -120,7 +120,7 @@
           "binding": "config",
           "required": false,
           "placeholder": "cdn.example.com",
-          "description": "Optional. Download domain bound to the bucket (host only, no scheme), used for download and share links. Leave empty to use the source-site domain or to pass a domain per call."
+          "description": "Optional. Access domain of the connection's default bucket (host only). Domains of other buckets are resolved from their bindings automatically, or passed per call."
         },
         {
           "key": "connect_timeout_secs",
@@ -286,8 +286,8 @@
               }
             },
             "domain": {
-              "label": "访问域名",
-              "description": "可选。已绑定到空间的下载域名（只填主机名，不带协议），用于下载与分享链接。留空则使用源站域名，或在调用时单独传入域名。"
+              "label": "默认空间访问域名",
+              "description": "可选。默认存储空间的访问域名（只填主机名）。切换到其他空间时自动使用该空间绑定的域名，也可在调用时单独传入。"
             },
             "connect_timeout_secs": {
               "label": "请求超时（秒）",

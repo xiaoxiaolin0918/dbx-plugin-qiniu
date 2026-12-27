@@ -1,7 +1,7 @@
 {
   "name": "dbx-plugin-qiniu-ui",
   "private": true,
-  "version": "0.3.2",
+  "version": "0.3.3",
   "type": "module",
   "description": "Qiniu Kodo object storage plugin for DBX: connection provider, file manager workbench and MCP/AI tools.",
   "scripts": {
