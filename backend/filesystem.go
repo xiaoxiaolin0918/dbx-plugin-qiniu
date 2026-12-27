@@ -119,7 +119,9 @@ func fileEntry(location fsLocation, size int64, contentType string, putTime int6
 // filesystemClient resolves the open connection for a host filesystem call
 // after checking that the call targets this provider.
 func (p *plugin) filesystemClient(values map[string]any) (*qiniuClient, *dbxpluginsdk.PluginError) {
-	if stringValue(values["providerId"]) != filesystemProviderID {
+	// The host always names the provider; the plugin's own workbench calls
+	// the same methods without one, so only a mismatch is rejected.
+	if providerID := stringValue(values["providerId"]); providerID != "" && providerID != filesystemProviderID {
 		return nil, invalidParams("Unknown Qiniu filesystem provider")
 	}
 	return p.connectionForRequest(values)
