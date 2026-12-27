@@ -527,7 +527,7 @@
   // dialog and opens the system browser.
   async function openQiniuConsole() {
     const target = bucket
-      ? `https://portal.qiniu.com/kodo/bucket/${encodeURIComponent(bucket)}/resource`
+      ? `https://portal.qiniu.com/kodo/bucket/resource-v2?bucketName=${encodeURIComponent(bucket)}`
       : "https://portal.qiniu.com/kodo/bucket";
     try {
       const result = await bridge().openUrl(target);
