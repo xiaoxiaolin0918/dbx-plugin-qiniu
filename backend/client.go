@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -366,7 +367,7 @@ func (c *qiniuClient) bucketDomains(ctx context.Context, bucket string) ([]stora
 		return cached, nil
 	}
 	domains, err := runWithContext(ctx, func() ([]storage.DomainInfo, error) {
-		return c.bm.ListBucketDomains(bucket)
+		return c.listBucketDomains(ctx, bucket)
 	})
 	if err != nil {
 		return nil, wrapCall("list bucket domains failed", err)
@@ -375,6 +376,47 @@ func (c *qiniuClient) bucketDomains(ctx context.Context, bucket string) ([]stora
 	c.domainsByBucket[bucket] = domains
 	c.domainsMu.Unlock()
 	return domains, nil
+}
+
+// listBucketDomains calls GET /v3/domains with a QBox management token.
+// The SDK's domain listing signs the same endpoint with a Qiniu token,
+// which the UC service rejects with 401 bad token, so this endpoint is
+// signed here the way the CDN package signs its management calls.
+func (c *qiniuClient) listBucketDomains(ctx context.Context, bucket string) ([]storage.DomainInfo, error) {
+	endpoint := "https://uc.qiniuapi.com/v3/domains?bucket=" + url.QueryEscape(bucket)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	token, err := c.mac.SignRequest(request)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "QBox "+token)
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Qiniu returned HTTP %d %s", response.StatusCode, firstLine(string(body)))
+	}
+	var payload []struct {
+		Domain string `json:"domain"`
+		Tbl    string `json:"tbl"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("domain list is not valid JSON: %w", err)
+	}
+	infos := make([]storage.DomainInfo, 0, len(payload))
+	for _, entry := range payload {
+		infos = append(infos, storage.DomainInfo{Domain: entry.Domain, Tbl: entry.Tbl})
+	}
+	return infos, nil
 }
 
 // resolveDomain picks the access domain for one bucket. Domains belong to

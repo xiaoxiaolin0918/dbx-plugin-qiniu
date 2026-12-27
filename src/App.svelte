@@ -492,6 +492,21 @@
     }
   }
 
+  // One-click jump to the Qiniu web console. The bucket view is the
+  // natural target when one is selected; the host shows a consent
+  // dialog and opens the system browser.
+  async function openQiniuConsole() {
+    const target = bucket
+      ? `https://portal.qiniu.com/kodo/bucket/${encodeURIComponent(bucket)}/resource`
+      : "https://portal.qiniu.com/kodo/bucket";
+    try {
+      const result = await bridge().openUrl(target);
+      if (!result?.opened) showToast(t("consoleBlocked"));
+    } catch (cause) {
+      showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    }
+  }
+
   async function copyLink() {
     await copyText(dialog.url);
   }
@@ -574,6 +589,9 @@
       <span class="spacer"></span>
       <button class="btn" type="button" disabled={!canTransferFiles || readOnly} title={readOnly ? t("readOnlyHint") : ""} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
       <button class="btn" type="button" onclick={() => void askMkdir()} disabled={readOnly}>{t("newFolder")}</button>
+      {#if bridge()?.capabilities?.openUrl}
+        <button class="btn" type="button" title={t("consoleTip")} onclick={() => void openQiniuConsole()}>↗ {t("console")}</button>
+      {/if}
       <button class="btn icon" type="button" disabled={prefix === "" || loading} title={t("parentDirectory")} onclick={goUp}>↑</button>
       <button class="btn icon" type="button" disabled={loading} title={t("refresh")} onclick={() => void load("reset")}>⟳</button>
     </header>

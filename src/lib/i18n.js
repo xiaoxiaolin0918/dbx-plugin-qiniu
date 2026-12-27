@@ -71,6 +71,9 @@ const STRINGS = {
     perPage: "每页",
     noDomain: "未绑定域名",
     domainCopied: "域名已复制",
+    console: "控制台",
+    consoleTip: "在七牛控制台中打开此空间",
+    consoleBlocked: "跳转被取消或未打开",
   },
   en: {
     title: "Qiniu Kodo",
@@ -142,6 +145,9 @@ const STRINGS = {
     perPage: "Per page",
     noDomain: "No domain bound",
     domainCopied: "Domain copied",
+    console: "Console",
+    consoleTip: "Open this bucket in the Qiniu web console",
+    consoleBlocked: "The jump was cancelled or did not open",
   },
 };
 
