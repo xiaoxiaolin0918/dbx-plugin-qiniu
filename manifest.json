@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "io.github.xiaoxiaolin.qiniu",
   "name": "Qiniu Kodo",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "xiaoxiaolin",
   "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider whose workbench browses buckets and objects with folder navigation, text and image preview, chunked upload and download, drag-and-drop folders, rename, move, delete and shareable links, plus MCP/AI tools for the same operations, bucket info and CDN refresh.",
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",

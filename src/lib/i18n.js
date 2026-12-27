@@ -65,6 +65,10 @@ const STRINGS = {
     readOnlyHint: "只读连接，写入操作已禁用。",
     errorPrefix: "操作失败",
     itemsCount: "{count} 项",
+    prevPage: "上一页",
+    nextPage: "下一页",
+    pageInfo: "第 {page} 页",
+    perPage: "每页",
   },
   en: {
     title: "Qiniu Kodo",
@@ -130,6 +134,10 @@ const STRINGS = {
     readOnlyHint: "Read-only connection; write actions are disabled.",
     errorPrefix: "Operation failed",
     itemsCount: "{count} items",
+    prevPage: "Prev",
+    nextPage: "Next",
+    pageInfo: "Page {page}",
+    perPage: "Per page",
   },
 };
 

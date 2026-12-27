@@ -3,6 +3,7 @@ import test from "node:test";
 import { format, stringsFor } from "./i18n.js";
 import { formatSize, formatTime, percent, safeDecode } from "./format.js";
 import { base64ToBytes, buildUploadKey, runTransfer, uploadHandle } from "./transfers.js";
+import { sortEntries } from "./sorting.js";
 
 test("strings fall back to english and format placeholders", () => {
   assert.equal(stringsFor("zh-CN").title, "七牛云 Kodo");
@@ -109,6 +110,28 @@ test("uploadHandle aborts the session when the signal fires", async () => {
     uploadHandle({ handleId: "h", name: "x", size: 100 }, { bucket: "b", prefix: "", overwrite: false, invoke, fileTransfer, signal: controller.signal })
   );
   assert.ok(aborted.length >= 1);
+});
+
+test("sortEntries groups directories first and honours key plus direction", () => {
+  const rows = [
+    { name: "b.txt", kind: "file", size: 30, modifiedAt: "2024-01-02T00:00:00Z" },
+    { name: "folder", kind: "directory" },
+    { name: "a.txt", kind: "file", size: 10, modifiedAt: "2024-03-01T00:00:00Z" },
+    { name: "a2.txt", kind: "file", size: 20, modifiedAt: "2024-02-01T00:00:00Z" },
+    { name: "another", kind: "directory" },
+  ];
+  const byName = sortEntries(rows, "name", 1).map((row) => row.name);
+  assert.deepEqual(byName, ["another", "folder", "a.txt", "a2.txt", "b.txt"]);
+  const byNameDesc = sortEntries(rows, "name", -1).map((row) => row.name);
+  assert.deepEqual(byNameDesc, ["folder", "another", "b.txt", "a2.txt", "a.txt"]);
+  const bySize = sortEntries(rows, "size", -1).map((row) => row.name);
+  assert.deepEqual(bySize, ["folder", "another", "b.txt", "a2.txt", "a.txt"]);
+  const byTime = sortEntries(rows, "time", -1).map((row) => row.name);
+  assert.deepEqual(byTime.slice(0, 2), ["folder", "another"]);
+  assert.deepEqual(byTime.slice(2), ["a.txt", "a2.txt", "b.txt"]);
+  // Numeric collation keeps a2 after a in a plain ascending sort.
+  const numeric = sortEntries(rows.filter((row) => row.kind === "file"), "name", 1).map((row) => row.name);
+  assert.deepEqual(numeric, ["a.txt", "a2.txt", "b.txt"]);
 });
 
 test("runTransfer settles records into done, cancelled and error", async () => {

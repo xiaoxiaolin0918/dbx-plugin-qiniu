@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { stringsFor, format } from "./lib/i18n.js";
   import { formatSize, formatTime, percent, safeDecode } from "./lib/format.js";
+  import { sortEntries } from "./lib/sorting.js";
   import { buildUploadKey, downloadEntry, runTransfer, uploadHandle } from "./lib/transfers.js";
 
   const bridge = () => globalThis.window?.dbxPlugin;
@@ -20,6 +21,11 @@
   let prefix = $state("");
   let entries = $state([]);
   let cursor = $state("");
+  let page = $state(1);
+  let markerStack = $state([]);
+  let pageSize = $state(200);
+  let sortKey = $state("name");
+  let sortDir = $state(1);
   let loading = $state(false);
   let loadingMore = $state(false);
   let listError = $state("");
@@ -49,6 +55,7 @@
   ];
 
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
+  const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
 
   function showToast(message) {
     toast = message;
@@ -94,8 +101,11 @@
       }
       bucket = restored.bucket && buckets.some((item) => item.name === restored.bucket) ? restored.bucket : buckets[0]?.name || "";
       prefix = restored.bucket === bucket && typeof restored.prefix === "string" ? restored.prefix : "";
+      if (["name", "size", "time"].includes(restored.sortKey)) sortKey = restored.sortKey;
+      if (restored.sortDir === 1 || restored.sortDir === -1) sortDir = restored.sortDir;
+      if ([100, 200, 500].includes(restored.pageSize)) pageSize = restored.pageSize;
       phase = "ready";
-      await load(true);
+      await load("reset");
     } catch (cause) {
       phase = "error";
       phaseError = String(cause?.message || cause);
@@ -104,58 +114,112 @@
 
   function rememberLocation() {
     if (bridge()?.capabilities?.storage) {
-      void bridge().storage.set("lastLocation", { bucket, prefix }).catch(() => undefined);
+      void bridge().storage.set("lastLocation", { bucket, prefix, sortKey, sortDir, pageSize }).catch(() => undefined);
     }
   }
 
-  async function load(reset) {
+  // Page flow over Qiniu's forward-only marker: "next" pushes the cursor
+  // onto a stack, "prev" pops it, "refresh" refetches the current page in
+  // place after uploads, deletes and renames.
+  async function load(operation) {
     if (!bucket && !prefix) {
       entries = [];
+      cursor = "";
+      markerStack = [];
+      page = 1;
       return;
     }
-    if (reset) {
+    let marker = cursor;
+    if (operation === "reset") {
       loading = true;
       listError = "";
       selected = null;
       clearPreview();
-    } else {
+      cursor = "";
+      markerStack = [];
+      page = 1;
+      marker = "";
+    } else if (operation === "next") {
+      markerStack = [...markerStack, cursor];
+      page += 1;
+      marker = cursor;
       loadingMore = true;
+      selected = null;
+      clearPreview();
+    } else if (operation === "prev") {
+      markerStack = markerStack.slice(0, -1);
+      page -= 1;
+      marker = page === 1 ? "" : markerStack[page - 2] ?? "";
+      loadingMore = true;
+      selected = null;
+      clearPreview();
+    } else if (operation === "refresh") {
+      loading = true;
+      listError = "";
+      marker = page === 1 ? "" : markerStack[page - 2] ?? "";
     }
-    const params = { connectionId, uri: fsUri(prefix), limit: 200 };
-    if (!reset && cursor) params.cursor = cursor;
+    const params = { connectionId, uri: fsUri(prefix), limit: pageSize };
+    if (marker) params.cursor = marker;
     try {
       const result = await bridge().invoke("filesystem/list", params, { timeoutMs: 60000 });
-      const rows = result.entries || [];
-      entries = reset ? rows : entries.concat(rows);
+      entries = result.entries || [];
       cursor = result.nextCursor || "";
     } catch (cause) {
       listError = String(cause?.message || cause);
-      if (reset) entries = [];
+      // Roll the page state back so the pager still matches what is shown.
+      if (operation === "next") {
+        markerStack = markerStack.slice(0, -1);
+        page -= 1;
+      } else if (operation === "prev") {
+        markerStack = [...markerStack, marker];
+        page += 1;
+      }
     } finally {
       loading = false;
       loadingMore = false;
     }
   }
 
+  function toggleSort(key) {
+    if (sortKey === key) {
+      sortDir = -sortDir;
+    } else {
+      sortKey = key;
+      sortDir = key === "name" ? 1 : -1;
+    }
+    rememberLocation();
+  }
+
+  function sortMark(key) {
+    if (sortKey !== key) return "";
+    return sortDir === 1 ? " ↑" : " ↓";
+  }
+
+  function changePageSize(event) {
+    pageSize = Number(event.target.value) || 200;
+    rememberLocation();
+    void load("reset");
+  }
+
   function switchBucket(event) {
     bucket = event.target.value;
     prefix = "";
     rememberLocation();
-    void load(true);
+    void load("reset");
   }
 
   function enter(entry) {
     if (entry.kind !== "directory") return;
     prefix = entryKey(entry);
     rememberLocation();
-    void load(true);
+    void load("reset");
   }
 
   function jumpTo(index) {
     const segments = breadcrumbSegments.slice(0, index + 1);
     prefix = segments.length ? `${segments.join("/")}/` : "";
     rememberLocation();
-    void load(true);
+    void load("reset");
   }
 
   function goUp() {
@@ -272,7 +336,7 @@
     });
     if (record.status === "done") {
       showToast(t("uploadDone"));
-      void load(false);
+      void load("refresh");
     } else if (record.status === "error" && /already exists/i.test(record.error || "")) {
       transfers = transfers.filter((item) => item !== record);
       dialog = { kind: "overwrite", handle, relativePath };
@@ -327,7 +391,7 @@
         selected = null;
         clearPreview();
       }
-      void load(false);
+      void load("refresh");
     } catch (cause) {
       showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
     } finally {
@@ -362,7 +426,7 @@
         selected = null;
         clearPreview();
       }
-      void load(false);
+      void load("refresh");
     } catch (cause) {
       showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
     } finally {
@@ -386,7 +450,7 @@
         { timeoutMs: 120000 }
       );
       showToast(t("created"));
-      void load(false);
+      void load("refresh");
     } catch (cause) {
       showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
     } finally {
@@ -498,11 +562,11 @@
       <button class="btn" type="button" disabled={!canTransferFiles || readOnly} title={readOnly ? t("readOnlyHint") : ""} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
       <button class="btn" type="button" onclick={() => void askMkdir()} disabled={readOnly}>{t("newFolder")}</button>
       <button class="btn icon" type="button" disabled={prefix === "" || loading} title={t("parentDirectory")} onclick={goUp}>↑</button>
-      <button class="btn icon" type="button" disabled={loading} title={t("refresh")} onclick={() => void load(true)}>⟳</button>
+      <button class="btn icon" type="button" disabled={loading} title={t("refresh")} onclick={() => void load("reset")}>⟳</button>
     </header>
 
     <nav class="pathbar">
-      <button class="crumb" type="button" onclick={() => { prefix = ""; rememberLocation(); void load(true); }}>{bucket}</button>
+      <button class="crumb" type="button" onclick={() => { prefix = ""; rememberLocation(); void load("reset"); }}>{bucket}</button>
       {#each breadcrumbSegments as segment, index}
         <span class="crumb-sep">/</span>
         <button class="crumb" type="button" onclick={() => jumpTo(index)}>{safeDecode(segment)}</button>
@@ -521,12 +585,12 @@
           <div class="placeholder muted">{t("emptyDirectory")}</div>
         {:else}
           <div class="head-row row">
-            <span class="col-name">{t("name")}</span>
-            <span class="col-size">{t("size")}</span>
-            <span class="col-time">{t("modified")}</span>
+            <button class="col-name head-btn" type="button" onclick={() => toggleSort("name")}>{t("name")}{sortMark("name")}</button>
+            <button class="col-size head-btn" type="button" onclick={() => toggleSort("size")}>{t("size")}{sortMark("size")}</button>
+            <button class="col-time head-btn" type="button" onclick={() => toggleSort("time")}>{t("modified")}{sortMark("time")}</button>
           </div>
           <div class="rows">
-            {#each entries as entry (entry.uri)}
+            {#each visibleEntries as entry (entry.uri)}
               <div
                 class="row"
                 class:selected={selected?.uri === entry.uri}
@@ -558,11 +622,19 @@
                 <span class="col-time muted">{formatTime(entry.modifiedAt)}</span>
               </div>
             {/each}
-            {#if cursor}
-              <button class="load-more" type="button" disabled={loadingMore} onclick={() => void load(false)}>
-                {loadingMore ? t("loading") : t("loadMore")}
-              </button>
-            {/if}
+          </div>
+        {/if}
+        {#if !loading && (entries.length > 0 || page > 1)}
+          <div class="pager">
+            <button class="btn" type="button" disabled={page === 1 || loadingMore} onclick={() => void load("prev")}>‹ {t("prevPage")}</button>
+            <span class="muted small">{t("pageInfo", { page })}</span>
+            <button class="btn" type="button" disabled={!cursor || loadingMore} onclick={() => void load("next")}>{t("nextPage")} ›</button>
+            <span class="muted small">{t("perPage")}</span>
+            <select class="page-size" value={pageSize} onchange={changePageSize}>
+              <option value={100}>100</option>
+              <option value={200}>200</option>
+              <option value={500}>500</option>
+            </select>
           </div>
         {/if}
       </section>
@@ -784,7 +856,21 @@
   .name-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .icon { width: 16px; height: 16px; flex: none; }
-  .load-more { margin: 10px auto; display: block; }
+  .head-btn {
+    font: inherit; font-size: 11px; font-weight: 500;
+    color: var(--color-muted-foreground, #777);
+    border: none; background: none; cursor: pointer; padding: 0; text-align: left;
+  }
+  .head-btn:hover { color: var(--color-foreground, #111); }
+  .pager {
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+    padding: 8px 14px; border-top: 1px solid var(--color-border, #e5e5e5);
+  }
+  .page-size {
+    font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px;
+    border: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff); color: inherit;
+  }
 
   .preview-pane :global(.preview-image) { margin: auto; max-width: 92%; max-height: 70%; object-fit: contain; }
   .preview-text {
