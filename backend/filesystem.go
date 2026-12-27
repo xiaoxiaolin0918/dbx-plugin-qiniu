@@ -116,33 +116,49 @@ func fileEntry(location fsLocation, size int64, contentType string, putTime int6
 	}
 }
 
-// filesystemClient resolves the open connection for a host filesystem call.
+// filesystemClient resolves the open connection for a host filesystem call
+// after checking that the call targets this provider.
 func (p *plugin) filesystemClient(values map[string]any) (*qiniuClient, *dbxpluginsdk.PluginError) {
 	if stringValue(values["providerId"]) != filesystemProviderID {
 		return nil, invalidParams("Unknown Qiniu filesystem provider")
 	}
+	return p.connectionForRequest(values)
+}
+
+// connectionForRequest resolves the open connection a host or workbench
+// call names by connectionId. A single open connection is accepted without
+// an id; an id that is not open yet falls back to the host-generated
+// lifecycle payload, which lets the workbench recover after a sidecar
+// restart without forcing the user to reopen the connection.
+func (p *plugin) connectionForRequest(values map[string]any) (*qiniuClient, *dbxpluginsdk.PluginError) {
 	connectionID := strings.TrimSpace(stringValue(values["connectionId"]))
-	if connectionID == "" {
-		// Hosts always name the connection; without one a single open
-		// connection is still unambiguous.
-		p.mutex.RLock()
-		var only *qiniuClient
-		count := 0
-		for _, client := range p.clients {
-			only = client
-			count++
+	if connectionID != "" {
+		if client := p.connectedClient(connectionID); client != nil {
+			return client, nil
 		}
-		p.mutex.RUnlock()
-		if count == 1 {
-			return only, nil
+		if lifecycle, ok := values["lifecycle"].(map[string]any); ok {
+			if connection, ok := lifecycle["connection"].(map[string]any); ok && len(connection) > 0 {
+				configuration, pluginError := parseConnectionConfig(map[string]any{"connection": connection})
+				if pluginError != nil {
+					return nil, remoteError(fmt.Sprintf("Qiniu lifecycle connection is invalid: %s", pluginError.Message))
+				}
+				return newClient(configuration), nil
+			}
 		}
-		return nil, invalidParams("Missing connection id")
-	}
-	client := p.connectedClient(connectionID)
-	if client == nil {
 		return nil, remoteError("Qiniu Kodo connection is not open; reopen the connection in DBX")
 	}
-	return client, nil
+	p.mutex.RLock()
+	var only *qiniuClient
+	count := 0
+	for _, client := range p.clients {
+		only = client
+		count++
+	}
+	p.mutex.RUnlock()
+	if count == 1 {
+		return only, nil
+	}
+	return nil, invalidParams("Missing connection id")
 }
 
 func filesystemContext() (context.Context, context.CancelFunc) {

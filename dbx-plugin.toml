@@ -6,4 +6,4 @@ directory = "backend"
 binary = "dbx-plugin-qiniu"
 
 [package]
-include = ["assets"]
+include = ["assets", "ui"]

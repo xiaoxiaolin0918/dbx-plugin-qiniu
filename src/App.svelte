@@ -1,0 +1,869 @@
+<script>
+  import { onMount } from "svelte";
+  import { stringsFor, format } from "./lib/i18n.js";
+  import { formatSize, formatTime, percent, safeDecode } from "./lib/format.js";
+  import { buildUploadKey, downloadEntry, runTransfer, uploadHandle } from "./lib/transfers.js";
+
+  const bridge = () => globalThis.window?.dbxPlugin;
+  let locale = $state("en");
+  let text = $derived(stringsFor(locale));
+  const t = (key, values) => format(text[key], values);
+
+  let phase = $state("loading"); // loading | no-connection | error | ready
+  let phaseError = $state("");
+  let connectionId = $state("");
+  let readOnly = $state(false);
+  let domain = $state("");
+
+  let buckets = $state([]);
+  let bucket = $state("");
+  let prefix = $state("");
+  let entries = $state([]);
+  let cursor = $state("");
+  let loading = $state(false);
+  let loadingMore = $state(false);
+  let listError = $state("");
+  let selected = $state(null);
+
+  let preview = $state(null); // { loading, kind, text, url, contentType, truncated, size, error }
+  let previewToken = 0;
+
+  let canTransferFiles = $state(false);
+  let fileTransfer = null;
+  let dragActive = $state(false);
+
+  let transfers = $state([]);
+  let transferSequence = 0;
+
+  let dialog = $state(null); // { kind, ... }
+  let busy = $state(false);
+  let toast = $state("");
+  let toastTimer = 0;
+
+  const FILE_TYPES = [
+    { test: /\.(jpe?g|png|gif|webp|bmp|svg|ico|avif)$/i, icon: "image", color: "#8b5cf6" },
+    { test: /\.(mp4|mov|avi|mkv|webm|flv)$/i, icon: "video", color: "#ec4899" },
+    { test: /\.(mp3|wav|flac|aac|ogg|m4a)$/i, icon: "audio", color: "#f59e0b" },
+    { test: /\.(zip|gz|tar|bz2|xz|7z|rar|dbxp)$/i, icon: "archive", color: "#d97706" },
+    { test: /\.(json|ya?ml|xml|html?|css|js|mjs|ts|jsx|tsx|go|py|java|rs|sh|sql|md|txt|log|csv|ini|conf)$/i, icon: "code", color: "#0ea5e9" },
+  ];
+
+  const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
+
+  function showToast(message) {
+    toast = message;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ""), 2600);
+  }
+
+  function fsUri(key) {
+    return `qiniu://${bucket}/${key}`;
+  }
+
+  function entryKey(entry) {
+    const marker = `qiniu://${entry.bucket || bucket}/`;
+    return safeDecode(entry.uri.startsWith(marker) ? entry.uri.slice(marker.length) : entry.uri);
+  }
+
+  function entryDecoration(entry) {
+    if (entry.kind === "directory") return null;
+    for (const type of FILE_TYPES) {
+      if (type.test.test(entry.name)) return type;
+    }
+    return null;
+  }
+
+  // ---- data loading ----
+
+  async function loadConnection() {
+    phase = "loading";
+    const context = bridge()?.context || {};
+    connectionId = context.connectionId || "";
+    if (!connectionId) {
+      phase = "no-connection";
+      return;
+    }
+    try {
+      const info = await bridge().invoke("qiniu/buckets", { connectionId }, { timeoutMs: 60000 });
+      buckets = info.buckets || [];
+      readOnly = Boolean(info.readOnly);
+      domain = info.domain || "";
+      let restored = {};
+      if (bridge()?.capabilities?.storage) {
+        restored = (await bridge().storage.get("lastLocation")) || {};
+      }
+      bucket = restored.bucket && buckets.some((item) => item.name === restored.bucket) ? restored.bucket : buckets[0]?.name || "";
+      prefix = restored.bucket === bucket && typeof restored.prefix === "string" ? restored.prefix : "";
+      phase = "ready";
+      await load(true);
+    } catch (cause) {
+      phase = "error";
+      phaseError = String(cause?.message || cause);
+    }
+  }
+
+  function rememberLocation() {
+    if (bridge()?.capabilities?.storage) {
+      void bridge().storage.set("lastLocation", { bucket, prefix }).catch(() => undefined);
+    }
+  }
+
+  async function load(reset) {
+    if (!bucket && !prefix) {
+      entries = [];
+      return;
+    }
+    if (reset) {
+      loading = true;
+      listError = "";
+      selected = null;
+      clearPreview();
+    } else {
+      loadingMore = true;
+    }
+    const params = { connectionId, uri: fsUri(prefix), limit: 200 };
+    if (!reset && cursor) params.cursor = cursor;
+    try {
+      const result = await bridge().invoke("filesystem/list", params, { timeoutMs: 60000 });
+      const rows = result.entries || [];
+      entries = reset ? rows : entries.concat(rows);
+      cursor = result.nextCursor || "";
+    } catch (cause) {
+      listError = String(cause?.message || cause);
+      if (reset) entries = [];
+    } finally {
+      loading = false;
+      loadingMore = false;
+    }
+  }
+
+  function switchBucket(event) {
+    bucket = event.target.value;
+    prefix = "";
+    rememberLocation();
+    void load(true);
+  }
+
+  function enter(entry) {
+    if (entry.kind !== "directory") return;
+    prefix = entryKey(entry);
+    rememberLocation();
+    void load(true);
+  }
+
+  function jumpTo(index) {
+    const segments = breadcrumbSegments.slice(0, index + 1);
+    prefix = segments.length ? `${segments.join("/")}/` : "";
+    rememberLocation();
+    void load(true);
+  }
+
+  function goUp() {
+    if (prefix === "") return;
+    jumpTo(breadcrumbSegments.length - 2);
+  }
+
+  function select(entry) {
+    selected = entry;
+    if (entry.kind === "file") {
+      void openPreview(entry);
+    } else {
+      clearPreview();
+    }
+  }
+
+  // ---- preview ----
+
+  function clearPreview() {
+    previewToken += 1;
+    if (preview?.url) URL.revokeObjectURL(preview.url);
+    preview = null;
+  }
+
+  async function openPreview(entry) {
+    const token = ++previewToken;
+    if (preview?.url) URL.revokeObjectURL(preview.url);
+    preview = { loading: true, kind: "text", text: "", url: "", contentType: "", truncated: false, size: entry.size || 0, error: "" };
+    try {
+      const result = await bridge().invoke(
+        "filesystem/read",
+        { connectionId, uri: entry.uri, maxBytes: 512 * 1024 },
+        { timeoutMs: 60000 }
+      );
+      if (token !== previewToken) return;
+      const contentType = result.contentType || "";
+      const bytes = base64ToBytes(result.dataBase64);
+      if (/^image\//i.test(contentType)) {
+        preview = { loading: false, kind: "image", text: "", url: URL.createObjectURL(new Blob([bytes], { type: contentType })), contentType, truncated: result.truncated, size: entry.size || 0, error: "" };
+      } else if (/^(text\/|application\/(json|xml|javascript|x-yaml|sql))/i.test(contentType) || /\.(txt|md|json|ya?ml|xml|html?|css|js|mjs|ts|sql|csv|log|ini|conf)$/i.test(entry.name)) {
+        preview = { loading: false, kind: "text", text: new TextDecoder().decode(bytes), url: "", contentType, truncated: result.truncated, size: entry.size || 0, error: "" };
+      } else {
+        preview = { loading: false, kind: "binary", text: "", url: "", contentType, truncated: result.truncated, size: entry.size || 0, error: "" };
+      }
+    } catch (cause) {
+      if (token !== previewToken) return;
+      preview = { loading: false, kind: "error", text: "", url: "", contentType: "", truncated: false, size: entry.size || 0, error: String(cause?.message || cause) };
+    }
+  }
+
+  function base64ToBytes(value) {
+    const raw = atob(value);
+    const bytes = new Uint8Array(raw.length);
+    for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+    return bytes;
+  }
+
+  // ---- transfers ----
+
+  function addTransfer(kind, name, size) {
+    const record = { id: ++transferSequence, kind, name, size, done: 0, status: "running", error: "", controller: new AbortController() };
+    transfers = [...transfers, record];
+    return record;
+  }
+
+  function clearFinishedTransfers() {
+    transfers = transfers.filter((record) => record.status === "running");
+  }
+
+  function cancelTransfer(record) {
+    record.controller?.abort();
+  }
+
+  async function startPickUpload() {
+    if (!fileTransfer?.pick) {
+      showToast(t("uploadNoFileTransfer"));
+      return;
+    }
+    let picked;
+    try {
+      picked = await fileTransfer.pick({ multiple: true });
+    } catch {
+      return; // the dialog was cancelled
+    }
+    for (const handle of picked.files || []) {
+      void queueUpload(handle, handle.relativePath || handle.name, false);
+    }
+  }
+
+  async function queueUpload(handle, relativePath, overwrite) {
+    try {
+      buildUploadKey(prefix, relativePath);
+    } catch (cause) {
+      showToast(String(cause?.message || cause));
+      return;
+    }
+    const name = safeDecode(relativePath.split("/").pop() || relativePath);
+    const existing = entries.some((entry) => entry.kind === "file" && entry.name === name);
+    if (existing && !overwrite) {
+      dialog = { kind: "overwrite", handle, relativePath };
+      return;
+    }
+    const record = addTransfer("upload", name, handle.size || 0);
+    await runTransfer(record, async (signal) => {
+      await uploadHandle(handle, {
+        bucket,
+        prefix,
+        overwrite,
+        invoke: (method, params, options) => bridge().invoke(method, { connectionId, ...params }, options),
+        fileTransfer,
+        signal,
+        onProgress: (done) => (record.done = done),
+      });
+    });
+    if (record.status === "done") {
+      showToast(t("uploadDone"));
+      void load(false);
+    } else if (record.status === "error" && /already exists/i.test(record.error || "")) {
+      transfers = transfers.filter((item) => item !== record);
+      dialog = { kind: "overwrite", handle, relativePath };
+    }
+  }
+
+  function confirmOverwrite() {
+    const { handle, relativePath } = dialog;
+    dialog = null;
+    void queueUpload(handle, relativePath, true);
+  }
+
+  async function startDownload() {
+    if (!selected || selected.kind !== "file") return;
+    if (!fileTransfer?.beginSave) {
+      showToast(t("uploadNoFileTransfer"));
+      return;
+    }
+    const record = addTransfer("download", selected.name, selected.size || 0);
+    const entry = { bucket, key: entryKey(selected) };
+    await runTransfer(record, async (signal) => {
+      await downloadEntry(entry, {
+        invoke: (method, params, options) => bridge().invoke(method, { connectionId, ...params }, options),
+        fileTransfer,
+        signal,
+        base64ToBytes,
+        onProgress: (done) => (record.done = done),
+      });
+    });
+    if (record.status === "done") showToast(t("downloadDone"));
+  }
+
+  // ---- mutations ----
+
+  function askDelete() {
+    if (!selected) return;
+    dialog = { kind: "delete", entry: selected };
+  }
+
+  async function confirmDelete() {
+    const entry = dialog.entry;
+    dialog = null;
+    busy = true;
+    try {
+      await bridge().invoke(
+        "filesystem/delete",
+        { connectionId, uri: entry.uri, recursive: entry.kind === "directory" },
+        { timeoutMs: 120000 }
+      );
+      showToast(t("deleted"));
+      if (selected?.uri === entry.uri) {
+        selected = null;
+        clearPreview();
+      }
+      void load(false);
+    } catch (cause) {
+      showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function askRename() {
+    if (!selected) return;
+    dialog = { kind: "rename", entry: selected, value: entryKey(selected) };
+  }
+
+  async function confirmRename() {
+    const { entry } = dialog;
+    const targetKey = dialog.value.trim().replace(/^\/+/, "");
+    if (!targetKey || targetKey === entryKey(entry)) {
+      dialog = null;
+      return;
+    }
+    const directory = entry.kind === "directory";
+    const target = directory && !targetKey.endsWith("/") ? `${targetKey}/` : targetKey;
+    dialog = null;
+    busy = true;
+    try {
+      await bridge().invoke(
+        "filesystem/rename",
+        { connectionId, sourceUri: entry.uri, targetUri: fsUri(target), overwrite: false },
+        { timeoutMs: 120000 }
+      );
+      showToast(t("renamed"));
+      if (selected?.uri === entry.uri) {
+        selected = null;
+        clearPreview();
+      }
+      void load(false);
+    } catch (cause) {
+      showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function askMkdir() {
+    dialog = { kind: "mkdir", value: "" };
+  }
+
+  async function confirmMkdir() {
+    const name = dialog.value.trim().replace(/^\/+|\/+$/g, "");
+    dialog = null;
+    if (!name) return;
+    busy = true;
+    try {
+      await bridge().invoke(
+        "filesystem/createDirectory",
+        { connectionId, uri: fsUri(`${prefix}${encodeURIComponent(name)}/`) },
+        { timeoutMs: 120000 }
+      );
+      showToast(t("created"));
+      void load(false);
+    } catch (cause) {
+      showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function askLink() {
+    if (!selected || selected.kind !== "file") return;
+    dialog = { kind: "link", loading: true, url: "", private: false, expiresAt: "" };
+    try {
+      const result = await bridge().invoke(
+        "qiniu/link",
+        { connectionId, bucket, key: entryKey(selected), expires_secs: 3600 },
+        { timeoutMs: 60000 }
+      );
+      dialog = { kind: "link", loading: false, url: result.url, private: result.private, expiresAt: result.expiresAt };
+    } catch (cause) {
+      dialog = null;
+      showToast(`${t("linkUnavailable")}: ${String(cause?.message || cause)}`);
+    }
+  }
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(dialog.url);
+      showToast(t("linkCopied"));
+    } catch {
+      /* clipboard may be blocked; the field stays selectable */
+    }
+  }
+
+  // ---- drag & drop ----
+
+  function installDropListener() {
+    fileTransfer = bridge()?.fileTransfer || null;
+    canTransferFiles = Boolean(bridge()?.capabilities?.fileTransfer?.pick && bridge()?.capabilities?.fileTransfer?.read);
+    fileTransfer?.onDrop?.((files) => {
+      dragActive = false;
+      for (const handle of files || []) {
+        void queueUpload(handle, handle.relativePath || handle.name, false);
+      }
+    });
+    fileTransfer?.onDragState?.((active) => (dragActive = Boolean(active)));
+  }
+
+  function applyTheme(theme) {
+    const root = document.documentElement;
+    root.style.colorScheme = theme?.appearance === "dark" ? "dark" : "light";
+    root.dataset.theme = theme?.appearance === "dark" ? "dark" : "light";
+  }
+
+  onMount(() => {
+    const plugin = bridge();
+    if (!plugin) {
+      phase = "error";
+      phaseError = "window.dbxPlugin is unavailable";
+      return;
+    }
+    applyTheme(plugin.theme);
+    locale = plugin.locale || "en";
+    const offContext = plugin.onContext?.((value) => {
+      const next = value || {};
+      if (next.connectionId && next.connectionId !== connectionId) {
+        connectionId = next.connectionId;
+        void loadConnection();
+      }
+    });
+    const onEnv = (event) => {
+      const detail = event.detail || {};
+      if (typeof detail.locale === "string") locale = detail.locale;
+      if (detail.theme) applyTheme(detail.theme);
+    };
+    document.addEventListener("dbx-plugin-env", onEnv);
+    plugin.ready.then(() => {
+      void loadConnection();
+      installDropListener();
+    });
+    return () => {
+      offContext?.();
+      document.removeEventListener("dbx-plugin-env", onEnv);
+      clearTimeout(toastTimer);
+    };
+  });
+</script>
+
+<div class="app" class:dragging={dragActive}>
+  {#if phase === "no-connection"}
+    <div class="center"><p class="muted">{t("noConnection")}</p></div>
+  {:else if phase === "error"}
+    <div class="center">
+      <p class="error-text">{phaseError}</p>
+      <button class="btn" type="button" onclick={() => void loadConnection()}>{t("retry")}</button>
+    </div>
+  {:else if phase === "loading"}
+    <div class="center"><p class="muted">{t("loading")}</p></div>
+  {:else if phase === "ready"}
+    <header class="toolbar">
+      <label class="bucket-label">
+        <span class="muted">{t("bucketLabel")}</span>
+        <select class="bucket-select" value={bucket} onchange={switchBucket}>
+          {#each buckets as item (item.name)}
+            <option value={item.name}>{item.name}{item.default ? " ★" : ""}</option>
+          {/each}
+        </select>
+      </label>
+      <span class="badge" class:ro={readOnly}>{readOnly ? t("readOnlyBadge") : t("readWriteBadge")}</span>
+      <span class="spacer"></span>
+      <button class="btn" type="button" disabled={!canTransferFiles || readOnly} title={readOnly ? t("readOnlyHint") : ""} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
+      <button class="btn" type="button" onclick={() => void askMkdir()} disabled={readOnly}>{t("newFolder")}</button>
+      <button class="btn icon" type="button" disabled={prefix === "" || loading} title={t("parentDirectory")} onclick={goUp}>↑</button>
+      <button class="btn icon" type="button" disabled={loading} title={t("refresh")} onclick={() => void load(true)}>⟳</button>
+    </header>
+
+    <nav class="pathbar">
+      <button class="crumb" type="button" onclick={() => { prefix = ""; rememberLocation(); void load(true); }}>{bucket}</button>
+      {#each breadcrumbSegments as segment, index}
+        <span class="crumb-sep">/</span>
+        <button class="crumb" type="button" onclick={() => jumpTo(index)}>{safeDecode(segment)}</button>
+      {/each}
+      <span class="spacer"></span>
+      <span class="muted small">{t("itemsCount", { count: entries.length })}</span>
+    </nav>
+
+    <div class="columns">
+      <section class="list-pane">
+        {#if loading}
+          <div class="placeholder muted">{t("loading")}</div>
+        {:else if listError}
+          <div class="placeholder error-text">{listError}</div>
+        {:else if entries.length === 0}
+          <div class="placeholder muted">{t("emptyDirectory")}</div>
+        {:else}
+          <div class="head-row row">
+            <span class="col-name">{t("name")}</span>
+            <span class="col-size">{t("size")}</span>
+            <span class="col-time">{t("modified")}</span>
+          </div>
+          <div class="rows">
+            {#each entries as entry (entry.uri)}
+              <div
+                class="row"
+                class:selected={selected?.uri === entry.uri}
+                role="button"
+                tabindex="0"
+                onclick={() => select(entry)}
+                ondblclick={() => enter(entry)}
+                onkeydown={(event) => (event.key === "Enter" ? (entry.kind === "directory" ? enter(entry) : select(entry)) : null)}
+              >
+                <span class="col-name name-cell">
+                  {#if entry.kind === "directory"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1.5 1.5 0 0 1 3 2h3.2l1.5 1.8H13a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 13 14H3a1.5 1.5 0 0 1-1.5-1.5z" fill="#f5b83d"/></svg>
+                  {:else if entryDecoration(entry)?.icon === "image"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#8b5cf6" stroke-width="1.4"/><circle cx="5.6" cy="6.2" r="1.3" fill="#8b5cf6"/><path d="m2.5 12 3.2-3.2 2.4 2.4 2.6-2.6 2.8 2.8" fill="none" stroke="#8b5cf6" stroke-width="1.4"/></svg>
+                  {:else if entryDecoration(entry)?.icon === "video"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.5" fill="none" stroke="#ec4899" stroke-width="1.4"/><path d="m6.5 6 4 2-4 2z" fill="#ec4899"/></svg>
+                  {:else if entryDecoration(entry)?.icon === "audio"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 12.5V4l6-1v8.4" fill="none" stroke="#f59e0b" stroke-width="1.4"/><circle cx="4.7" cy="12.6" r="1.6" fill="#f59e0b"/><circle cx="10.7" cy="11.4" r="1.6" fill="#f59e0b"/></svg>
+                  {:else if entryDecoration(entry)?.icon === "archive"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="#d97706" stroke-width="1.4"/><path d="M6 2.5v2.5h4V2.5M8 7v4" fill="none" stroke="#d97706" stroke-width="1.4"/></svg>
+                  {:else if entryDecoration(entry)?.icon === "code"}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 5-3 3 3 3M10.5 5l3 3-3 3" fill="none" stroke="#0ea5e9" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  {:else}
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5.2L12.8 5v9.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" fill="none" stroke="var(--color-muted-foreground, #888)" stroke-width="1.3"/><path d="M9 1.8V5h3.4" fill="none" stroke="var(--color-muted-foreground, #888)" stroke-width="1.3"/></svg>
+                  {/if}
+                  <span class="name-text" title={entry.name}>{entry.name}</span>
+                </span>
+                <span class="col-size muted">{entry.kind === "directory" ? "" : formatSize(entry.size)}</span>
+                <span class="col-time muted">{formatTime(entry.modifiedAt)}</span>
+              </div>
+            {/each}
+            {#if cursor}
+              <button class="load-more" type="button" disabled={loadingMore} onclick={() => void load(false)}>
+                {loadingMore ? t("loading") : t("loadMore")}
+              </button>
+            {/if}
+          </div>
+        {/if}
+      </section>
+
+      <aside class="preview-pane">
+        {#if !preview}
+          <div class="placeholder muted">{selected ? "" : t("preview")}</div>
+        {:else if preview.loading}
+          <div class="placeholder muted">{t("loading")}</div>
+        {:else if preview.kind === "error"}
+          <div class="placeholder error-text">{preview.error}</div>
+        {:else if preview.kind === "image"}
+          <img class="preview-image" src={preview.url} alt={selected?.name || ""} />
+        {:else if preview.kind === "text"}
+          <pre class="preview-text">{preview.text}</pre>
+        {:else}
+          <div class="placeholder muted">{t("previewBinary")}</div>
+        {/if}
+        {#if preview && !preview.loading && selected}
+          <div class="preview-meta">
+            <span class="meta-name" title={selected.name}>{selected.name}</span>
+            <span class="muted small">{formatSize(selected.size)} · {preview.contentType || "—"}</span>
+            {#if preview.truncated}<span class="badge">{t("previewTruncated", { size: formatSize(512 * 1024) })}</span>{/if}
+          </div>
+        {/if}
+      </aside>
+    </div>
+
+    {#if selected}
+      <footer class="actions">
+        <span class="muted selection-name" title={entryKey(selected)}>{selected.name}</span>
+        <button class="btn" type="button" disabled={selected.kind !== "file" || !canTransferFiles} onclick={() => void startDownload()}>⬇ {t("download")}</button>
+        <button class="btn" type="button" disabled={selected.kind !== "file"} onclick={() => void askLink()}>{t("copyLink")}</button>
+        <button class="btn" type="button" disabled={readOnly} onclick={askRename}>{t("rename")}</button>
+        <button class="btn danger" type="button" disabled={readOnly || busy} onclick={askDelete}>{t("delete")}</button>
+      </footer>
+    {/if}
+
+    {#if transfers.length}
+      <section class="transfers">
+        <div class="transfers-head">
+          <span>{t("transfers")}</span>
+          <button class="btn ghost" type="button" onclick={clearFinishedTransfers}>{t("clearFinished")}</button>
+        </div>
+        {#each transfers as record (record.id)}
+          <div class="transfer">
+            <span class="transfer-kind">{record.kind === "upload" ? "⬆" : "⬇"}</span>
+            <span class="transfer-name" title={record.name}>{record.name}</span>
+            <span class="transfer-bar"><span class="transfer-fill" class:done={record.status === "done"} style={`width:${percent(record.done, record.size) ?? 0}%`}></span></span>
+            <span class="muted small transfer-size">{formatSize(record.done)} / {formatSize(record.size)}</span>
+            {#if record.status === "running"}
+              <button class="btn ghost" type="button" onclick={() => cancelTransfer(record)}>{t("cancel")}</button>
+            {:else if record.status === "done"}
+              <span class="status done-text">✓</span>
+            {:else if record.status === "cancelled"}
+              <span class="muted small">{t("cancelled")}</span>
+            {:else}
+              <span class="status error-text" title={record.error}>✕</span>
+            {/if}
+          </div>
+        {/each}
+      </section>
+    {/if}
+
+    {#if dragActive}
+      <div class="drop-overlay"><div class="drop-card">{t("dropToUpload")}</div></div>
+    {/if}
+  {/if}
+
+  {#if toast}
+    <div class="toast">{toast}</div>
+  {/if}
+
+  {#if dialog?.kind === "delete"}
+    <div class="modal-backdrop">
+      <div class="modal">
+        <h3>{t("delete")}</h3>
+        <p>{format(dialog.entry.kind === "directory" ? text.confirmDeleteFolder : text.confirmDeleteFile, { name: dialog.entry.name })}</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          <button class="btn danger" type="button" disabled={busy} onclick={() => void confirmDelete()}>{t("confirm")}</button>
+        </div>
+      </div>
+    </div>
+  {:else if dialog?.kind === "overwrite"}
+    <div class="modal-backdrop">
+      <div class="modal">
+        <h3>{t("overwriteTitle")}</h3>
+        <p>{t("overwriteQuestion", { name: safeDecode(dialog.relativePath.split("/").pop() || dialog.relativePath) })}</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("keepBoth")}</button>
+          <button class="btn" type="button" onclick={confirmOverwrite}>{t("overwrite")}</button>
+        </div>
+      </div>
+    </div>
+  {:else if dialog?.kind === "rename"}
+    <div class="modal-backdrop">
+      <div class="modal">
+        <h3>{t("rename")}</h3>
+        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("newName")} />
+        <p class="muted small">{t("renameHint")}</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          <button class="btn" type="button" disabled={busy} onclick={() => void confirmRename()}>{t("save")}</button>
+        </div>
+      </div>
+    </div>
+  {:else if dialog?.kind === "mkdir"}
+    <div class="modal-backdrop">
+      <div class="modal">
+        <h3>{t("newFolder")}</h3>
+        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("folderName")} onkeydown={(event) => event.key === "Enter" && void confirmMkdir()} />
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          <button class="btn" type="button" disabled={busy} onclick={() => void confirmMkdir()}>{t("create")}</button>
+        </div>
+      </div>
+    </div>
+  {:else if dialog?.kind === "link"}
+    <div class="modal-backdrop">
+      <div class="modal wide">
+        <h3>{t("link")}</h3>
+        {#if dialog.loading}
+          <p class="muted">{t("loading")}</p>
+        {:else}
+          <p class="muted small">{dialog.private ? t("linkPrivate", { expires: dialog.expiresAt }) : t("linkPublic")}</p>
+          <div class="link-row">
+            <input class="field mono" readonly value={dialog.url} onfocus={(event) => event.target.select()} />
+            <button class="btn" type="button" onclick={() => void copyLink()}>{t("copyLink")}</button>
+          </div>
+          <div class="modal-actions">
+            <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  :global(html) {
+    color-scheme: light dark;
+  }
+  .app {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-background, #fff);
+    color: var(--color-foreground, #111);
+    font-size: 13px;
+  }
+  .muted { color: var(--color-muted-foreground, #777); }
+  .small { font-size: 11px; }
+  .spacer { flex: 1; }
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  .error-text { color: var(--color-destructive, #c62828); }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff);
+  }
+  .bucket-label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .bucket-select {
+    font: inherit; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff); color: inherit;
+  }
+  .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: var(--color-muted, #f5f5f5); color: var(--color-muted-foreground, #777);
+  }
+  .badge.ro { color: var(--color-destructive, #c62828); }
+
+  .btn {
+    font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff); color: inherit;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--color-muted, #f5f5f5); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn.icon { padding: 5px 9px; }
+  .btn.danger { color: var(--color-destructive, #c62828); border-color: color-mix(in srgb, var(--color-destructive, #c62828) 40%, transparent); }
+  .btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--color-destructive, #c62828) 10%, transparent); }
+  .btn.ghost { border-color: transparent; background: transparent; }
+
+  .pathbar {
+    display: flex; align-items: center; gap: 4px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--color-border, #e5e5e5);
+    overflow: hidden; white-space: nowrap;
+  }
+  .crumb { font: inherit; font-size: 12px; border: none; background: none; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
+  .crumb:hover { background: var(--color-muted, #f5f5f5); }
+  .crumb-sep { color: var(--color-muted-foreground, #777); }
+
+  .columns { flex: 1; display: flex; min-height: 0; }
+  .list-pane { flex: 1.4; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+  .preview-pane {
+    flex: 1; min-width: 260px; display: flex; flex-direction: column;
+    border-left: 1px solid var(--color-border, #e5e5e5);
+    overflow: auto; position: relative;
+  }
+  .placeholder { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+
+  .head-row { position: sticky; top: 0; z-index: 1; background: var(--color-background, #fff); border-bottom: 1px solid var(--color-border, #e5e5e5); font-size: 11px; }
+  .head-row span { color: var(--color-muted-foreground, #777); font-weight: 500; }
+  .row {
+    display: grid; grid-template-columns: minmax(0, 1fr) 84px 132px;
+    align-items: center; gap: 8px;
+    padding: 6px 14px; border-bottom: 1px solid color-mix(in srgb, var(--color-border, #e5e5e5) 55%, transparent);
+    cursor: pointer;
+  }
+  .row:hover { background: var(--color-muted, #f5f5f5); }
+  .row.selected { background: color-mix(in srgb, var(--color-accent, #efefef) 70%, transparent); }
+  .col-time { font-size: 11px; }
+  .name-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .icon { width: 16px; height: 16px; flex: none; }
+  .load-more { margin: 10px auto; display: block; }
+
+  .preview-pane :global(.preview-image) { margin: auto; max-width: 92%; max-height: 70%; object-fit: contain; }
+  .preview-text {
+    margin: 0; padding: 12px 14px; font: 11px/1.5 var(--font-mono, Consolas, monospace);
+    white-space: pre-wrap; word-break: break-all; overflow: auto; flex: 1;
+  }
+  .preview-meta {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 14px; border-top: 1px solid var(--color-border, #e5e5e5);
+  }
+  .meta-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+
+  .actions {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff);
+  }
+  .selection-name { max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .transfers {
+    border-top: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff);
+    max-height: 168px; overflow: auto;
+  }
+  .transfers-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px 2px; font-weight: 500; }
+  .transfer { display: flex; align-items: center; gap: 8px; padding: 4px 14px; }
+  .transfer-kind { width: 16px; text-align: center; }
+  .transfer-name { width: 22%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .transfer-bar {
+    flex: 1; height: 6px; border-radius: 999px; overflow: hidden;
+    background: var(--color-muted, #f0f0f0);
+  }
+  .transfer-fill { display: block; height: 100%; background: var(--color-primary, #2563eb); transition: width 0.2s; }
+  .transfer-fill.done { background: #16a34a; }
+  .transfer-size { width: 130px; text-align: right; }
+  .status { width: 16px; text-align: center; }
+  .done-text { color: #16a34a; }
+
+  .drop-overlay {
+    position: absolute; inset: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--color-background, #fff) 55%, transparent);
+    backdrop-filter: blur(2px);
+    pointer-events: none;
+  }
+  .drop-card {
+    padding: 18px 30px; border-radius: 12px; font-size: 14px;
+    border: 2px dashed var(--color-primary, #2563eb);
+    background: var(--color-background, #fff);
+  }
+
+  .toast {
+    position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%);
+    z-index: 50; padding: 8px 16px; border-radius: 8px;
+    background: color-mix(in srgb, var(--color-foreground, #111) 88%, transparent);
+    color: var(--color-background, #fff); font-size: 12px;
+  }
+
+  .modal-backdrop {
+    position: absolute; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--color-foreground, #111) 32%, transparent);
+  }
+  .modal {
+    width: min(420px, 92%); padding: 16px 18px; border-radius: 10px;
+    background: var(--color-background, #fff);
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.22);
+  }
+  .modal.wide { width: min(560px, 94%); }
+  .modal h3 { margin: 0 0 10px; font-size: 14px; }
+  .modal p { margin: 0 0 10px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .field {
+    width: 100%; font: inherit; font-size: 12px; padding: 6px 9px; border-radius: 6px;
+    border: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff); color: inherit;
+    box-sizing: border-box;
+  }
+  .field.mono { font-family: var(--font-mono, Consolas, monospace); font-size: 11px; }
+  .link-row { display: flex; gap: 8px; }
+</style>

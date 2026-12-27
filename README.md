@@ -4,7 +4,8 @@
 
 ## 功能
 
-- **文件管理页**：连接提供方绑定 `filesystem_provider`，在 DBX 中打开七牛连接即进入 DBX 内置文件管理器：按目录浏览空间与对象（目录分组 + 分页），预览文本与图片（单文件预览上限 4 MiB）。后端完整实现了 `filesystem/list|read|write|createDirectory|delete|rename`，只读连接会拒绝所有修改操作。
+- **七牛工作台**：按目录浏览空间与对象（空间切换、面包屑、分页加载），文本与图片预览；**分块上传**（多选 + 拖拽文件夹，流式直传不落盘）、**分块下载**（宿主原生保存对话框）、新建文件夹、重命名/移动、删除（文件夹递归确认）、公开/私有链接分享；传输面板带进度与取消。
+- **DBX 通用文件管理器**：连接同时绑定 `filesystem_provider`，也可从 DBX 文件管理器浏览（预览上限 4 MiB）。
 - **连接提供方**：AccessKey / SecretKey 连接七牛 Kodo，可选默认空间、存储区域（默认按空间自动探测）与访问域名，支持只读连接。
 - **MCP 工具（14 个）**：
 
@@ -25,17 +26,20 @@
 | cdn | `refresh_urls` | write | 刷新 CDN 缓存 |
 | cdn | `prefetch_urls` | write | CDN 预取 |
 
-工具通过 DBX MCP 服务器暴露为 `dbx_qiniu__<工具名>`；凭据由宿主从保存的连接生成并注入，不会经过模型或 MCP 客户端。只读连接会拒绝所有 write / full 工具。
+工具通过 DBX MCP 服务器暴露为 `dbx_qiniu__<工具名>`；凭据由宿主从保存的连接生成并注入，不会经过模型或 MCP 客户端。只读连接会拒绝所有 write / full 工具与界面写操作。
 
 ## 本地开发
 
 ```bash
+npm install
+npm run build     # Svelte 工作台 -> ui/
+npm test          # UI 库单元测试（node --test）
 cd backend
 go test ./...
 go build -o ../bin/dbx-plugin-qiniu .
 ```
 
-要求 Go 1.22+。后端只依赖 DBX 插件 SDK 与七牛官方 Go SDK。
+要求 Go 1.22+ 与 Node.js（构建 UI）。后端依赖 DBX 插件 SDK 与七牛官方 Go SDK。
 
 ### 打包与安装
 
@@ -52,14 +56,7 @@ dbx-plugin package .
 dbx-plugin dev --path . --port 5190
 ```
 
-无需启动 DBX 即可联调前后端。
-
-## 限制
-
-- DBX 内置文件管理器目前只提供目录导航、分页和预览，没有上传、下载、删除、重命名的界面按钮；这些操作暂时通过 MCP 工具完成（上传、下载到本地、删除、复制、移动都有对应工具）。
-- 上传使用表单上传，单文件上限 512 MiB；内联内容上限 16 MiB。
-- 单次 MCP 调用超时 55 秒，大文件请通过 S3 Browser 等图形界面插件上传。
-- `get_object` 默认返回文本预览（最多 64 KiB），二进制内容只返回前 64 字节的十六进制。
+无需启动 DBX 即可联调前后端（`ui_watch` 构建成功后会输出 `DBX_UI_BUILD_SUCCESS` 触发页面重载）。
 
 ## License
 

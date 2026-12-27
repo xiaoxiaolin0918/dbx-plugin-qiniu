@@ -3,9 +3,9 @@
   "manifest_version": 1,
   "id": "io.github.xiaoxiaolin.qiniu",
   "name": "Qiniu Kodo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "xiaoxiaolin",
-  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider that opens DBX's built-in file manager for browsing and previewing objects, plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
+  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider whose workbench browses buckets and objects with folder navigation, text and image preview, chunked upload and download, drag-and-drop folders, rename, move, delete and shareable links, plus MCP/AI tools for the same operations, bucket info and CDN refresh.",
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "homepage": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "icon": "assets/plugin.svg",
@@ -16,6 +16,10 @@
   "entrypoints": {
     "backend": {
       "executable": "bin/dbx-plugin-qiniu"
+    },
+    "ui": {
+      "root": "ui",
+      "entry": "ui/index.html"
     }
   },
   "contributions": [
@@ -25,7 +29,7 @@
       "label": "Qiniu Kodo connection",
       "icon": "assets/plugin.svg",
       "database_type": "qiniu",
-      "description": "Connect to Qiniu Kodo object storage with an AccessKey / SecretKey pair and browse it in the DBX file manager.",
+      "description": "Connect to Qiniu Kodo object storage with an AccessKey / SecretKey pair and manage it in the plugin workbench.",
       "capabilities": [
         "test",
         "connect",
@@ -128,13 +132,14 @@
           "description": "Timeout for each Qiniu API request, 1-300 seconds."
         }
       ],
-      "filesystem_provider": "io.github.xiaoxiaolin.qiniu.filesystem"
+      "filesystem_provider": "io.github.xiaoxiaolin.qiniu.filesystem",
+      "workbench": "io.github.xiaoxiaolin.qiniu.workbench"
     },
     {
       "type": "filesystem-provider",
       "id": "io.github.xiaoxiaolin.qiniu.filesystem",
       "label": "Qiniu Kodo",
-      "description": "Buckets and objects in Qiniu Kodo object storage, shown in the DBX file manager.",
+      "description": "Buckets and objects in Qiniu Kodo object storage, also usable through the DBX file manager.",
       "icon": "assets/plugin.svg",
       "schemes": [
         "qiniu"
@@ -147,6 +152,13 @@
         "rename",
         "mkdir"
       ]
+    },
+    {
+      "type": "workbench",
+      "id": "io.github.xiaoxiaolin.qiniu.workbench",
+      "label": "Qiniu Kodo",
+      "description": "Browse buckets and objects, upload and download files, rename, move, delete and share links.",
+      "icon": "assets/plugin.svg"
     },
     {
       "type": "mcp",
@@ -239,11 +251,11 @@
   "localizations": {
     "zh-CN": {
       "name": "七牛云 Kodo",
-      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接后打开 DBX 内置文件管理器浏览与预览对象，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。",
+      "description": "在 DBX 中操作七牛云 Kodo 对象存储：工作台按目录浏览空间与对象，支持文本/图片预览、分块上传下载、拖拽文件夹上传、重命名/移动、删除与分享链接；同时提供对象、链接、空间与 CDN 操作的 MCP/AI 工具。",
       "contributions": {
         "io.github.xiaoxiaolin.qiniu.connection": {
           "label": "七牛云 Kodo 连接",
-          "description": "使用 AccessKey / SecretKey 连接七牛云 Kodo 对象存储，并在 DBX 文件管理器中浏览。",
+          "description": "使用 AccessKey / SecretKey 连接七牛云 Kodo 对象存储，并在插件工作台中管理。",
           "fields": {
             "display_name": {
               "label": "连接名称"
@@ -289,8 +301,15 @@
         "io.github.xiaoxiaolin.qiniu.filesystem": {
           "label": "七牛云 Kodo",
           "description": "七牛云 Kodo 对象存储中的空间与对象，在 DBX 文件管理器中展示。"
+        },
+        "io.github.xiaoxiaolin.qiniu.workbench": {
+          "label": "七牛云 Kodo",
+          "description": "浏览空间与对象，上传下载文件，重命名、移动、删除与分享链接。"
         }
       }
     }
-  }
+  },
+  "permissions": [
+    "host.storage"
+  ]
 }

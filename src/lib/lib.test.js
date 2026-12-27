@@ -1,0 +1,133 @@
+import { strict as assert } from "node:assert";
+import test from "node:test";
+import { format, stringsFor } from "./i18n.js";
+import { formatSize, formatTime, percent, safeDecode } from "./format.js";
+import { base64ToBytes, buildUploadKey, runTransfer, uploadHandle } from "./transfers.js";
+
+test("strings fall back to english and format placeholders", () => {
+  assert.equal(stringsFor("zh-CN").title, "七牛云 Kodo");
+  assert.equal(stringsFor("en").title, "Qiniu Kodo");
+  assert.equal(stringsFor("fr").title, "Qiniu Kodo");
+  assert.equal(format("{name} / {count}", { name: "a.txt", count: 3 }), "a.txt / 3");
+  assert.equal(format("{missing}", {}), "{missing}");
+});
+
+test("formatSize renders human units", () => {
+  assert.equal(formatSize(0), "0 B");
+  assert.equal(formatSize(1023), "1023 B");
+  assert.equal(formatSize(1536), "1.50 KiB");
+  assert.equal(formatSize(5 * 1024 * 1024), "5.00 MiB");
+  assert.equal(formatSize(-1), "");
+});
+
+test("formatTime localizes and tolerates garbage", () => {
+  assert.equal(formatTime(""), "");
+  assert.equal(formatTime("not-a-date"), "not-a-date");
+  assert.match(formatTime("2023-11-14T22:13:20Z"), /2023/);
+});
+
+test("percent clamps and reports unknown totals", () => {
+  assert.equal(percent(5, 10), 50);
+  assert.equal(percent(20, 10), 100);
+  assert.equal(percent(-3, 10), 0);
+  assert.equal(percent(3, 0), null);
+});
+
+test("safeDecode keeps undecodable sequences intact", () => {
+  assert.equal(safeDecode("a%20b"), "a b");
+  assert.equal(safeDecode("100%"), "100%");
+});
+
+test("buildUploadKey encodes segments and rejects traversal", () => {
+  assert.equal(buildUploadKey("docs/", "a b.png"), "docs/a%20b.png");
+  assert.equal(buildUploadKey("", "folder/nested/a.csv"), "folder/nested/a.csv");
+  assert.equal(buildUploadKey("docs", "x.txt"), "docs/x.txt");
+  assert.equal(buildUploadKey("docs/", "folder\\win.txt"), "docs/folder/win.txt");
+  assert.throws(() => buildUploadKey("", "../etc/passwd"));
+  assert.throws(() => buildUploadKey("", ""));
+});
+
+test("base64ToBytes decodes ascii payloads", () => {
+  const bytes = base64ToBytes(Buffer.from("hello").toString("base64"));
+  assert.deepEqual([...bytes], [104, 101, 108, 108, 111]);
+});
+
+test("uploadHandle streams chunks then finishes", async () => {
+  const calls = { invoke: [], reads: 0 };
+  const chunks = ["aGVsbG8=", "d29ybGQ="]; // "hello", "world"
+  const invoke = async (method, params) => {
+    calls.invoke.push([method, params]);
+    if (method === "qiniu/upload/open") return { uploadId: "up1", chunkBytes: 1024 };
+    if (method === "qiniu/upload/write") return { received: 10 };
+    return { key: "docs/a.txt", hash: "H" };
+  };
+  const fileTransfer = {
+    read: async (handleId, offset) => {
+      calls.reads += 1;
+      const index = offset === 0 ? 0 : 1;
+      return { dataBase64: chunks[index], length: 5, eof: index === 1 };
+    },
+    cancel: async () => calls.released === undefined,
+  };
+  const progress = [];
+  const result = await uploadHandle(
+    { handleId: "h1", name: "a.txt", size: 10 },
+    {
+      bucket: "b",
+      prefix: "docs/",
+      overwrite: false,
+      invoke,
+      fileTransfer,
+      signal: null,
+      onProgress: (done) => progress.push(done),
+    }
+  );
+  assert.equal(result.key, "docs/a.txt");
+  assert.deepEqual(calls.invoke.map(([method]) => method), ["qiniu/upload/open", "qiniu/upload/write", "qiniu/upload/write", "qiniu/upload/finish"]);
+  assert.equal(calls.invoke[0][1].key, "docs/a.txt");
+  assert.equal(calls.invoke[1][1].dataBase64, "aGVsbG8=");
+  assert.equal(calls.invoke[2][1].dataBase64, "d29ybGQ=");
+  assert.deepEqual(progress, [5, 10]);
+});
+
+test("uploadHandle aborts the session when the signal fires", async () => {
+  const controller = new AbortController();
+  const aborted = [];
+  const invoke = async (method) => {
+    if (method === "qiniu/upload/abort") aborted.push(true);
+    if (method === "qiniu/upload/open") return { uploadId: "up2", chunkBytes: 1024 };
+    return {};
+  };
+  const fileTransfer = {
+    read: async () => {
+      controller.abort();
+      return { dataBase64: "YQ==", length: 1, eof: false };
+    },
+    cancel: async () => undefined,
+  };
+  await assert.rejects(
+    uploadHandle({ handleId: "h", name: "x", size: 100 }, { bucket: "b", prefix: "", overwrite: false, invoke, fileTransfer, signal: controller.signal })
+  );
+  assert.ok(aborted.length >= 1);
+});
+
+test("runTransfer settles records into done, cancelled and error", async () => {
+  const done = { status: "running", size: 10, done: 0, controller: new AbortController() };
+  await runTransfer(done, async () => undefined);
+  assert.equal(done.status, "done");
+  assert.equal(done.done, 10);
+
+  const cancelled = { status: "running", size: 10, done: 0, controller: new AbortController() };
+  await runTransfer(cancelled, async () => {
+    throw new DOMException("cancelled", "AbortError");
+  });
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.error, "");
+
+  const failed = { status: "running", size: 10, done: 0, controller: new AbortController() };
+  await runTransfer(failed, async () => {
+    throw new Error("boom");
+  });
+  assert.equal(failed.status, "error");
+  assert.equal(failed.error, "boom");
+});

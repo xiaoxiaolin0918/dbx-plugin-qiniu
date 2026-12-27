@@ -108,10 +108,10 @@ func (c *qiniuClient) fetchURL(ctx context.Context, resURL, bucket, key string) 
 	return result, nil
 }
 
-func (c *qiniuClient) uploadObject(ctx context.Context, bucket, key string, source uploadSource, mimeType string, overwrite bool) (uploadResult, error) {
-	if err := c.requireWritable(); err != nil {
-		return uploadResult{}, err
-	}
+// uploadToken builds a one-hour upload credential scoped to one object.
+// Without overwrite the policy is insert-only so the server rejects a
+// replacement instead of the client having to check first.
+func (c *qiniuClient) uploadToken(bucket, key string, overwrite bool) string {
 	policy := storage.PutPolicy{
 		Scope:      bucket + ":" + key,
 		Expires:    uint64(time.Now().Add(time.Hour).Unix()),
@@ -120,11 +120,23 @@ func (c *qiniuClient) uploadObject(ctx context.Context, bucket, key string, sour
 	if !overwrite {
 		policy.InsertOnly = 1
 	}
-	token := policy.UploadToken(c.mac)
+	return policy.UploadToken(c.mac)
+}
+
+func uploadExtra(mimeType string) *storage.PutExtra {
 	extra := &storage.PutExtra{}
 	if mimeType != "" {
 		extra.MimeType = mimeType
 	}
+	return extra
+}
+
+func (c *qiniuClient) uploadObject(ctx context.Context, bucket, key string, source uploadSource, mimeType string, overwrite bool) (uploadResult, error) {
+	if err := c.requireWritable(); err != nil {
+		return uploadResult{}, err
+	}
+	token := c.uploadToken(bucket, key, overwrite)
+	extra := uploadExtra(mimeType)
 	var result uploadResult
 	var err error
 	if source.localPath != "" {
@@ -132,6 +144,21 @@ func (c *qiniuClient) uploadObject(ctx context.Context, bucket, key string, sour
 	} else {
 		err = c.uploader.Put(ctx, &result, token, key, bytes.NewReader(source.content), source.size, extra)
 	}
+	if err != nil {
+		return uploadResult{}, objectError("upload failed", err)
+	}
+	return result, nil
+}
+
+// uploadReader streams a body of known length straight into a form upload,
+// so the workbench can pipe chunks from the host without buffering the file
+// on disk. The reader is consumed before the call returns.
+func (c *qiniuClient) uploadReader(ctx context.Context, bucket, key string, reader io.Reader, size int64, mimeType string, overwrite bool) (uploadResult, error) {
+	if err := c.requireWritable(); err != nil {
+		return uploadResult{}, err
+	}
+	var result uploadResult
+	err := c.uploader.Put(ctx, &result, c.uploadToken(bucket, key, overwrite), key, reader, size, uploadExtra(mimeType))
 	if err != nil {
 		return uploadResult{}, objectError("upload failed", err)
 	}

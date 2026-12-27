@@ -1,5 +1,8 @@
 /dist/
 /.dbx-dev/
+/node_modules/
 /backend/*.exe
+/ui/assets/
+/ui/index.html
 .DS_Store
 *.log

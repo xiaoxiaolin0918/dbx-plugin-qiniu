@@ -1,6 +1,6 @@
 {
   "name": "Qiniu Kodo",
-  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider that opens DBX's built-in file manager for browsing and previewing objects, plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
+  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider whose workbench browses buckets and objects with folder navigation, text and image preview, chunked upload and download, drag-and-drop folders, rename, move, delete and shareable links, plus MCP/AI tools for the same operations, bucket info and CDN refresh.",
   "icon": "assets/plugin.svg",
   "tags": [
     "qiniu",
@@ -14,11 +14,11 @@
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "homepage": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "license": "Apache-2.0",
-  "releaseNotes": "首个版本：在 DBX 中接入七牛云 Kodo 对象存储。连接后打开 DBX 内置文件管理器浏览空间与对象并预览文本/图片；同时提供 14 个 MCP/AI 工具（对象列举、元数据、预览与下载、上传、URL 拉取、复制、移动、删除；私有链接与图片处理链接；空间信息与空间列表；CDN 刷新与预取），支持只读连接、区域自动探测与访问域名配置。",
+  "releaseNotes": "v0.3.0：新增七牛工作台——按目录浏览空间与对象、文本/图片预览、分块上传（支持多选与拖拽文件夹）、分块下载、新建文件夹、重命名/移动、删除与公开/私有链接分享，传输带进度与取消；保留 14 个 MCP/AI 工具与 DBX 通用文件管理器接入。",
   "localizations": {
     "zh-CN": {
       "name": "七牛云 Kodo",
-      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接后打开 DBX 内置文件管理器浏览与预览对象，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。"
+      "description": "在 DBX 中操作七牛云 Kodo 对象存储：工作台按目录浏览空间与对象，支持文本/图片预览、分块上传下载、拖拽文件夹上传、重命名/移动、删除与分享链接；同时提供对象、链接、空间与 CDN 操作的 MCP/AI 工具。"
     }
   }
 }

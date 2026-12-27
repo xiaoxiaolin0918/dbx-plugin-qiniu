@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginID               = "io.github.xiaoxiaolin.qiniu"
-	pluginVersion          = "0.2.0"
+	pluginVersion          = "0.3.0"
 	connectionProviderID   = pluginID + ".connection"
 	connectionDatabaseType = "qiniu"
 )
@@ -22,6 +22,11 @@ const (
 type plugin struct {
 	mutex   sync.RWMutex
 	clients map[string]*qiniuClient
+
+	transfersMu sync.Mutex
+	uploads     map[string]*uploadSession
+	downloads   map[string]*downloadSession
+	janitor     sync.Once
 }
 
 func (p *plugin) Handle(
@@ -57,6 +62,24 @@ func (p *plugin) Handle(
 		})
 	case "qiniu/tools":
 		return qiniuToolsResult(), nil
+	case "qiniu/buckets":
+		return p.uiBuckets(values)
+	case "qiniu/link":
+		return p.uiLink(values)
+	case "qiniu/upload/open":
+		return p.uploadOpen(values)
+	case "qiniu/upload/write":
+		return p.uploadWrite(values)
+	case "qiniu/upload/finish":
+		return p.uploadFinish(values)
+	case "qiniu/upload/abort":
+		return p.uploadAbort(values)
+	case "qiniu/download/open":
+		return p.downloadOpen(values)
+	case "qiniu/download/read":
+		return p.downloadRead(values)
+	case "qiniu/download/close":
+		return p.downloadClose(values)
 	case "filesystem/list":
 		return p.fsList(values)
 	case "filesystem/read":
@@ -132,10 +155,16 @@ func (p *plugin) disconnect(values map[string]any) (any, *dbxpluginsdk.PluginErr
 		if idError != nil {
 			return nil, pluginError
 		}
+		if client := p.connectedClient(connectionID); client != nil {
+			p.abortClientTransfers(client)
+		}
 		p.mutex.Lock()
 		delete(p.clients, connectionID)
 		p.mutex.Unlock()
 		return map[string]any{"success": true}, nil
+	}
+	if client := p.connectedClient(configuration.id); client != nil {
+		p.abortClientTransfers(client)
 	}
 	p.mutex.Lock()
 	delete(p.clients, configuration.id)
@@ -215,6 +244,7 @@ func main() {
 		Capabilities: []string{"connections"},
 	}
 	handler := &plugin{clients: map[string]*qiniuClient{}}
+	handler.initTransfers()
 	server := dbxpluginsdk.NewServer(metadata, handler)
 	if err := server.Serve(); err != nil {
 		log.Fatal("DBX Qiniu Kodo sidecar stopped: ", err)

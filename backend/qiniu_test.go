@@ -119,8 +119,12 @@ func TestManifestFilesystemBinding(t *testing.T) {
 		t.Fatalf("parse manifest: %v", err)
 	}
 	providers := map[string]bool{}
+	workbenches := map[string]bool{}
 	connectionProviders := 0
 	for _, contribution := range manifest.Contributions {
+		if contribution["type"] == "workbench" {
+			workbenches[contribution["id"].(string)] = true
+		}
 		switch contribution["type"] {
 		case "filesystem-provider":
 			if contribution["id"] != filesystemProviderID {
@@ -150,13 +154,16 @@ func TestManifestFilesystemBinding(t *testing.T) {
 			if bound, _ := contribution["filesystem_provider"].(string); !providers[bound] && bound != filesystemProviderID {
 				t.Errorf("connection provider references undeclared filesystem provider %q", bound)
 			}
-			if _, hasWorkbench := contribution["workbench"]; hasWorkbench {
-				t.Error("a workbench binding would take precedence over the file manager")
+			if bound, _ := contribution["filesystem_provider"].(string); bound == "" {
+				t.Error("the connection provider must keep the filesystem binding for the DBX file manager")
 			}
 		}
 	}
 	if connectionProviders != 1 {
 		t.Errorf("expected one connection provider, found %d", connectionProviders)
+	}
+	if len(workbenches) != 1 {
+		t.Errorf("expected exactly one workbench contribution, found %d", len(workbenches))
 	}
 }
 

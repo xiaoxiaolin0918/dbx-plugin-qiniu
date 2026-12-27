@@ -1,0 +1,32 @@
+:root {
+  --qk-bg: var(--color-background, #ffffff);
+  --qk-fg: var(--color-foreground, #1a1a1a);
+  --qk-muted: var(--color-muted, #f5f5f5);
+  --qk-muted-fg: var(--color-muted-foreground, #737373);
+  --qk-border: var(--color-border, #e5e5e5);
+  --qk-font: var(--font-sans, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font: 13px/1.45 var(--qk-font);
+  background: var(--qk-bg);
+  color: var(--qk-fg);
+}
+
+#app {
+  position: relative;
+  overflow: hidden;
+}
