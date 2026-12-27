@@ -59,12 +59,14 @@
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
   // Domains are bucket-scoped. The connection's configured domain serves
-  // the default bucket, so it joins the front of that bucket's list.
+  // the default bucket, and since the domain-list API can be denied for
+  // scoped keys, it also backs every other bucket whose bound list came
+  // back empty — that is what links actually fall back to.
   const chipDomains = $derived.by(() => {
     const info = buckets.find((item) => item.name === bucket);
     if (!info) return null;
     const list = [...(info.domains || [])];
-    if (info.default && domain && !list.includes(domain)) list.unshift(domain);
+    if (domain && !list.includes(domain) && (info.default || list.length === 0)) list.unshift(domain);
     return list;
   });
 
