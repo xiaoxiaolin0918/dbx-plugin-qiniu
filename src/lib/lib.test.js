@@ -4,6 +4,7 @@ import { format, stringsFor } from "./i18n.js";
 import { formatSize, formatTime, percent, safeDecode } from "./format.js";
 import { base64ToBytes, buildUploadKey, runTransfer, uploadHandle } from "./transfers.js";
 import { sortEntries } from "./sorting.js";
+import { parseTarget } from "./path.js";
 
 test("strings fall back to english and format placeholders", () => {
   assert.equal(stringsFor("zh-CN").title, "七牛云 Kodo");
@@ -132,6 +133,44 @@ test("sortEntries groups directories first and honours key plus direction", () =
   // Numeric collation keeps a2 after a in a plain ascending sort.
   const numeric = sortEntries(rows.filter((row) => row.kind === "file"), "name", 1).map((row) => row.name);
   assert.deepEqual(numeric, ["a.txt", "a2.txt", "b.txt"]);
+});
+
+test("parseTarget resolves object URLs, bare domains and plain paths", () => {
+  const buckets = [
+    { name: "prod", default: true, domains: ["cdn.zhiyimes.com"] },
+    { name: "other", domains: ["cdn.other.com"] },
+  ];
+  const options = { buckets, currentBucket: "prod", connectionDomain: "" };
+
+  const url = parseTarget("https://cdn.zhiyimes.com//zhiyi-iipmes/md89fiqkldgdol.jpg", options);
+  assert.deepEqual(url, { bucket: "prod", prefix: "zhiyi-iipmes/", key: "md89fiqkldgdol.jpg" });
+
+  const bare = parseTarget("cdn.zhiyimes.com/zhiyi-iipmes/", options);
+  assert.deepEqual(bare, { bucket: "prod", prefix: "zhiyi-iipmes/", key: "" });
+
+  const plain = parseTarget("docs/a b.jpg", options);
+  assert.deepEqual(plain, { bucket: "prod", prefix: "docs/", key: "a b.jpg" });
+
+  const leading = parseTarget("/docs/sub/", options);
+  assert.deepEqual(leading, { bucket: "prod", prefix: "docs/sub/", key: "" });
+
+  const encoded = parseTarget("https://cdn.other.com/a%20b/%E4%B8%AD.png", options);
+  assert.deepEqual(encoded, { bucket: "other", prefix: "a b/", key: "中.png" });
+
+  const named = parseTarget("qiniu://other/x/y.png", options);
+  assert.deepEqual(named, { bucket: "other", prefix: "x/", key: "y.png" });
+
+  const configured = parseTarget("https://my-cdn.example.com/a/b.jpg", { ...options, connectionDomain: "my-cdn.example.com" });
+  assert.deepEqual(configured, { bucket: "prod", prefix: "a/", key: "b.jpg" });
+
+  const unknownHost = parseTarget("https://stranger.example.com/a/b.jpg", options);
+  assert.deepEqual(unknownHost, { bucket: "prod", prefix: "a/", key: "b.jpg" });
+
+  const root = parseTarget("/", options);
+  assert.deepEqual(root, { bucket: "prod", prefix: "", key: "" });
+
+  assert.throws(() => parseTarget("docs/../secret", options));
+  assert.throws(() => parseTarget("   ", options));
 });
 
 test("runTransfer settles records into done, cancelled and error", async () => {

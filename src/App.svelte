@@ -4,6 +4,7 @@
   import { formatSize, formatTime, percent, safeDecode } from "./lib/format.js";
   import { sortEntries } from "./lib/sorting.js";
   import { buildUploadKey, downloadEntry, runTransfer, uploadHandle } from "./lib/transfers.js";
+  import { parseTarget } from "./lib/path.js";
 
   const bridge = () => globalThis.window?.dbxPlugin;
   let locale = $state("en");
@@ -45,6 +46,7 @@
   let busy = $state(false);
   let toast = $state("");
   let toastTimer = 0;
+  let pendingSelect = "";
 
   const FILE_TYPES = [
     { test: /\.(jpe?g|png|gif|webp|bmp|svg|ico|avif)$/i, icon: "image", color: "#8b5cf6" },
@@ -173,6 +175,11 @@
       const result = await bridge().invoke("filesystem/list", params, { timeoutMs: 60000 });
       entries = result.entries || [];
       cursor = result.nextCursor || "";
+      if (pendingSelect) {
+        const entry = entries.find((item) => item.kind === "file" && item.name === pendingSelect);
+        pendingSelect = "";
+        if (entry) select(entry);
+      }
     } catch (cause) {
       listError = String(cause?.message || cause);
       // Roll the page state back so the pager still matches what is shown.
@@ -208,6 +215,29 @@
     pageSize = Number(event.target.value) || 200;
     rememberLocation();
     void load("reset");
+  }
+
+  // Jump to a pasted object URL or path: resolve the bucket from the
+  // domain when possible, open the folder, and select the file if the
+  // target names one.
+  async function confirmGoto() {
+    const input = dialog.value;
+    dialog = null;
+    let target;
+    try {
+      target = parseTarget(input, { buckets, currentBucket: bucket, connectionDomain: domain });
+    } catch (cause) {
+      showToast(`${t("gotoInvalid")}: ${String(cause?.message || cause)}`);
+      return;
+    }
+    if (target.bucket && target.bucket !== bucket && buckets.some((item) => item.name === target.bucket)) {
+      bucket = target.bucket;
+    }
+    prefix = target.prefix;
+    pendingSelect = target.key;
+    rememberLocation();
+    await load("reset");
+    pendingSelect = "";
   }
 
   function switchBucket(event) {
@@ -589,6 +619,7 @@
       <span class="spacer"></span>
       <button class="btn" type="button" disabled={!canTransferFiles || readOnly} title={readOnly ? t("readOnlyHint") : ""} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
       <button class="btn" type="button" onclick={() => void askMkdir()} disabled={readOnly}>{t("newFolder")}</button>
+      <button class="btn" type="button" onclick={() => (dialog = { kind: "goto", value: "" })}>{t("goto")}</button>
       {#if bridge()?.capabilities?.openUrl}
         <button class="btn" type="button" title={t("consoleTip")} onclick={() => void openQiniuConsole()}>↗ {t("console")}</button>
       {/if}
@@ -793,6 +824,18 @@
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
           <button class="btn" type="button" disabled={busy} onclick={() => void confirmMkdir()}>{t("create")}</button>
+        </div>
+      </div>
+    </div>
+  {:else if dialog?.kind === "goto"}
+    <div class="modal-backdrop">
+      <div class="modal wide">
+        <h3>{t("goto")}</h3>
+        <input class="field mono" bind:value={dialog.value} spellcheck="false" placeholder={t("gotoPlaceholder")} onkeydown={(event) => event.key === "Enter" && void confirmGoto()} />
+        <p class="muted small">{t("gotoHint")}</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          <button class="btn" type="button" onclick={() => void confirmGoto()}>{t("goto")}</button>
         </div>
       </div>
     </div>

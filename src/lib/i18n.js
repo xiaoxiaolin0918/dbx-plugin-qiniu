@@ -74,6 +74,10 @@ const STRINGS = {
     console: "控制台",
     consoleTip: "在七牛控制台中打开此空间",
     consoleBlocked: "跳转被取消或未打开",
+    goto: "跳转",
+    gotoPlaceholder: "https://cdn.example.com//docs/a.jpg 或 docs/2024/",
+    gotoHint: "粘贴对象链接、域名/路径或纯路径（自动忽略多余斜杠）；指向文件时打开所在文件夹并选中该文件，文件夹请以 / 结尾。",
+    gotoInvalid: "无法解析输入",
   },
   en: {
     title: "Qiniu Kodo",
@@ -148,6 +152,10 @@ const STRINGS = {
     console: "Console",
     consoleTip: "Open this bucket in the Qiniu web console",
     consoleBlocked: "The jump was cancelled or did not open",
+    goto: "Go to",
+    gotoPlaceholder: "https://cdn.example.com//docs/a.jpg or docs/2024/",
+    gotoHint: "Paste an object URL, domain/path or plain path (extra slashes are ignored); a file target opens its folder and selects it, folders end with /.",
+    gotoInvalid: "Cannot parse the input",
   },
 };
 
