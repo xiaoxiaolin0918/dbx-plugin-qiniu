@@ -1,0 +1,226 @@
+{
+  "$schema": "https://raw.githubusercontent.com/t8y2/dbx/main/plugins/manifest.schema.json",
+  "manifest_version": 1,
+  "id": "io.github.xiaoxiaolin.qiniu",
+  "name": "Qiniu Kodo",
+  "version": "0.1.0",
+  "publisher": "xiaoxiaolin",
+  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
+  "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
+  "homepage": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
+  "icon": "assets/plugin.svg",
+  "engines": {
+    "dbx": ">=0.5.68",
+    "host_api": "1"
+  },
+  "entrypoints": {
+    "backend": {
+      "executable": "bin/dbx-plugin-qiniu"
+    },
+    "ui": {
+      "root": "ui",
+      "entry": "ui/index.html"
+    }
+  },
+  "contributions": [
+    {
+      "type": "connection-provider",
+      "id": "io.github.xiaoxiaolin.qiniu.connection",
+      "label": "Qiniu Kodo connection",
+      "icon": "assets/plugin.svg",
+      "database_type": "qiniu",
+      "description": "Connect to Qiniu Kodo object storage with an AccessKey / SecretKey pair.",
+      "workbench": "io.github.xiaoxiaolin.qiniu.workbench",
+      "capabilities": [
+        "test",
+        "connect",
+        "disconnect"
+      ],
+      "fields": [
+        {
+          "key": "display_name",
+          "label": "Connection name",
+          "type": "text",
+          "default": "Qiniu Kodo",
+          "binding": "name",
+          "required": true
+        },
+        {
+          "key": "access_key",
+          "label": "AccessKey",
+          "type": "text",
+          "binding": "username",
+          "default": "",
+          "required": true,
+          "placeholder": "AK",
+          "description": "Qiniu AccessKey from Key Management (密钥管理) in the Qiniu console."
+        },
+        {
+          "key": "secret_key",
+          "label": "SecretKey",
+          "type": "password",
+          "binding": "secret",
+          "default": "",
+          "required": true,
+          "description": "Qiniu SecretKey. Stored as a plugin secret outside connection config JSON."
+        },
+        {
+          "key": "bucket",
+          "label": "Default bucket",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "required": false,
+          "placeholder": "my-bucket",
+          "description": "Optional. Used when a tool call does not name a bucket, and lets the connection test verify bucket access."
+        },
+        {
+          "key": "region",
+          "label": "Region",
+          "type": "select",
+          "default": "auto",
+          "binding": "config",
+          "required": true,
+          "description": "Storage region. Automatic asks the Qiniu UC service per bucket, which works for buckets in any region.",
+          "options": [
+            { "value": "auto", "label": "Automatic" },
+            { "value": "z0", "label": "East China - Zhejiang (z0)" },
+            { "value": "z1", "label": "North China - Hebei (z1)" },
+            { "value": "z2", "label": "South China - Guangdong (z2)" },
+            { "value": "cn-east-2", "label": "East China - Zhejiang 2 (cn-east-2)" },
+            { "value": "na0", "label": "North America (na0)" },
+            { "value": "as0", "label": "Southeast Asia (as0)" }
+          ]
+        },
+        {
+          "key": "domain",
+          "label": "Access domain",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "required": false,
+          "placeholder": "cdn.example.com",
+          "description": "Optional. Download domain bound to the bucket (host only, no scheme), used for download and share links. Leave empty to use the source-site domain or to pass a domain per call."
+        },
+        {
+          "key": "connect_timeout_secs",
+          "label": "Request timeout (seconds)",
+          "type": "number",
+          "binding": "config",
+          "default": 30,
+          "required": false,
+          "description": "Timeout for each Qiniu API request, 1-300 seconds."
+        }
+      ]
+    },
+    {
+      "type": "workbench",
+      "id": "io.github.xiaoxiaolin.qiniu.workbench",
+      "label": "Qiniu Kodo",
+      "description": "Connection overview and the MCP tools exposed for this Qiniu Kodo connection.",
+      "icon": "assets/plugin.svg"
+    },
+    {
+      "type": "mcp",
+      "id": "io.github.xiaoxiaolin.qiniu.mcp",
+      "description": "Qiniu Kodo MCP tools: object listing, preview, upload, URL fetch, copy, move and delete; private link signing and image URLs; bucket info and bucket listing; CDN refresh and prefetch.",
+      "ai_tools": true,
+      "external_tools": true,
+      "toolsets": [
+        {
+          "id": "objects",
+          "title": "Objects",
+          "description": "Browse and manage objects in Kodo buckets."
+        },
+        {
+          "id": "share",
+          "title": "Links",
+          "description": "Private download links and image processing URLs."
+        },
+        {
+          "id": "bucket",
+          "title": "Buckets",
+          "description": "Bucket metadata, domains and bucket listing."
+        },
+        {
+          "id": "cdn",
+          "title": "CDN",
+          "description": "Refresh and prefetch CDN cache."
+        }
+      ],
+      "tools": {
+        "list_objects": { "toolset": "objects", "access": "read" },
+        "stat_objects": { "toolset": "objects", "access": "read" },
+        "get_object": { "toolset": "objects", "access": "read" },
+        "upload_object": { "toolset": "objects", "access": "write" },
+        "fetch_url": { "toolset": "objects", "access": "write" },
+        "copy_object": { "toolset": "objects", "access": "write" },
+        "move_object": { "toolset": "objects", "access": "write" },
+        "delete_objects": { "toolset": "objects", "access": "full" },
+        "sign_private_url": { "toolset": "share", "access": "read" },
+        "build_image_url": { "toolset": "share", "access": "read" },
+        "get_bucket_info": { "toolset": "bucket", "access": "read" },
+        "list_buckets": { "toolset": "bucket", "access": "read" },
+        "refresh_urls": { "toolset": "cdn", "access": "write" },
+        "prefetch_urls": { "toolset": "cdn", "access": "write" }
+      }
+    }
+  ],
+  "localizations": {
+    "zh-CN": {
+      "name": "七牛云 Kodo",
+      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接表单，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。",
+      "contributions": {
+        "io.github.xiaoxiaolin.qiniu.connection": {
+          "label": "七牛云 Kodo 连接",
+          "description": "使用 AccessKey / SecretKey 连接七牛云 Kodo 对象存储。",
+          "fields": {
+            "display_name": {
+              "label": "连接名称"
+            },
+            "access_key": {
+              "label": "AccessKey",
+              "description": "七牛控制台「密钥管理」中的 AccessKey。"
+            },
+            "secret_key": {
+              "label": "SecretKey",
+              "description": "七牛 SecretKey。以插件密钥形式保存，不写入连接配置 JSON。"
+            },
+            "bucket": {
+              "label": "默认存储空间",
+              "description": "可选。工具调用未指定空间时使用；填写后连接测试会校验该空间的访问权限。"
+            },
+            "region": {
+              "label": "存储区域",
+              "description": "空间所在区域。自动模式会按空间向七牛 UC 查询，适用于任意区域的空间。",
+              "options": {
+                "auto": "自动",
+                "z0": "华东-浙江 (z0)",
+                "z1": "华北-河北 (z1)",
+                "z2": "华南-广东 (z2)",
+                "cn-east-2": "华东-浙江2 (cn-east-2)",
+                "na0": "北美 (na0)",
+                "as0": "东南亚 (as0)"
+              }
+            },
+            "domain": {
+              "label": "访问域名",
+              "description": "可选。已绑定到空间的下载域名（只填主机名，不带协议），用于下载与分享链接。留空则使用源站域名，或在调用时单独传入域名。"
+            },
+            "connect_timeout_secs": {
+              "label": "请求超时（秒）",
+              "description": "每次七牛 API 请求的超时时间，范围 1-300 秒。"
+            }
+          }
+        },
+        "io.github.xiaoxiaolin.qiniu.workbench": {
+          "label": "七牛云 Kodo",
+          "description": "连接概览，以及该七牛连接可用的 MCP 工具。"
+        },
+        "io.github.xiaoxiaolin.qiniu.mcp": {
+          "description": "七牛云 Kodo MCP 工具：对象列举、预览、上传、URL 拉取、复制、移动与删除；私有链接签名与图片处理链接；空间信息与空间列举；CDN 刷新与预取。"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Qiniu Kodo</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f7f9;
+        --card: #ffffff;
+        --text: #1f2328;
+        --muted: #6b7280;
+        --border: #e5e7eb;
+        --accent: #0a84ff;
+        --read: #16803c;
+        --write: #b45309;
+        --full: #b42318;
+        --badge-bg: #eef2f6;
+      }
+      :root[data-theme="dark"] {
+        --bg: #0f1216;
+        --card: #161b22;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --accent: #38bdf8;
+        --read: #3fb950;
+        --write: #d29922;
+        --full: #f85149;
+        --badge-bg: #21262d;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 18px 24px;
+        border-bottom: 1px solid var(--border);
+        background: var(--card);
+      }
+      header svg { width: 36px; height: 36px; flex: none; }
+      header h1 { margin: 0; font-size: 18px; }
+      header .sub { color: var(--muted); font-size: 12px; }
+      main { padding: 20px 24px 40px; max-width: 1100px; }
+      h2 { font-size: 14px; margin: 0 0 10px; letter-spacing: .02em; }
+      .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 24px; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 14px;
+      }
+      .card .label { color: var(--muted); font-size: 12px; }
+      .card .value { font-size: 15px; margin-top: 2px; word-break: break-all; }
+      .badge {
+        display: inline-block;
+        padding: 1px 8px;
+        border-radius: 999px;
+        font-size: 12px;
+        background: var(--badge-bg);
+        color: var(--muted);
+      }
+      .badge.read { color: var(--read); }
+      .badge.write { color: var(--write); }
+      .badge.full { color: var(--full); }
+      .badge.readonly { color: var(--write); }
+      .error {
+        margin-bottom: 20px;
+        padding: 10px 14px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--full) 40%, transparent);
+        color: var(--full);
+        background: color-mix(in srgb, var(--full) 8%, transparent);
+      }
+      .toolset { margin-bottom: 18px; }
+      .toolset h2 span { color: var(--muted); font-weight: normal; margin-left: 8px; }
+      table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+      th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+      th { color: var(--muted); font-weight: 500; font-size: 12px; }
+      tr:last-child td { border-bottom: none; }
+      code { font: 12px/1.4 ui-monospace, "SF Mono", Consolas, monospace; color: var(--accent); }
+      .muted { color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      (function () {
+        const copy = {
+          zh: {
+            subtitle: "七牛云 Kodo 对象存储 · MCP 工具",
+            noConnection: "请先打开一个七牛云 Kodo 连接。",
+            overview: "连接概览",
+            accessKey: "AccessKey",
+            bucket: "默认空间",
+            region: "存储区域",
+            domain: "访问域名",
+            private: "私有空间",
+            domains: "绑定域名",
+            bucketCount: "可见空间数",
+            readOnly: "只读连接",
+            yes: "是",
+            no: "否",
+            auto: "自动探测",
+            none: "未设置",
+            loading: "加载中…",
+            tools: "MCP 工具",
+            toolsHint: "这些工具已通过 DBX MCP 服务器对外暴露，名称为 dbx_qiniu__<工具名>。在「能力 → MCP 设置」中可调整授权。",
+            access: "权限",
+            read: "只读",
+            write: "写入",
+            full: "删除",
+            emptyTools: "未获取到工具列表。"
+          },
+          en: {
+            subtitle: "Qiniu Kodo object storage · MCP tools",
+            noConnection: "Open a Qiniu Kodo connection first.",
+            overview: "Connection overview",
+            accessKey: "AccessKey",
+            bucket: "Default bucket",
+            region: "Region",
+            domain: "Access domain",
+            private: "Private bucket",
+            domains: "Bound domains",
+            bucketCount: "Visible buckets",
+            readOnly: "Read-only connection",
+            yes: "Yes",
+            no: "No",
+            auto: "Automatic",
+            none: "Not set",
+            loading: "Loading…",
+            tools: "MCP tools",
+            toolsHint: "These tools are exposed through the DBX MCP server as dbx_qiniu__<tool>. Authorization can be adjusted under Capabilities → MCP settings.",
+            access: "Access",
+            read: "read",
+            write: "write",
+            full: "delete",
+            emptyTools: "Tool list unavailable."
+          }
+        };
+
+        let locale = "en";
+        let context = {};
+        let status = null;
+        let statusError = "";
+        let tools = null;
+        let requestSeq = 0;
+        const app = document.getElementById("app");
+
+        function text() {
+          return locale.toLowerCase().startsWith("zh") ? copy.zh : copy.en;
+        }
+
+        function escapeHTML(value) {
+          return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+        }
+
+        function applyTheme(theme) {
+          document.documentElement.dataset.theme = theme?.appearance === "dark" ? "dark" : "light";
+        }
+
+        function setLocale(value) {
+          if (typeof value === "string" && value) {
+            locale = value;
+            document.documentElement.lang = locale.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+          }
+        }
+
+        function card(label, value, extra) {
+          return `<div class="card"><div class="label">${escapeHTML(label)}</div><div class="value">${value}${extra || ""}</div></div>`;
+        }
+
+        function render() {
+          const t = text();
+          const connectionId = context?.connectionId || "";
+          let html = `<header><svg viewBox="0 0 64 64" aria-hidden="true">
+  <defs>
+    <linearGradient id="qiniu-kodo-g-inline" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0a84ff"/>
+      <stop offset="1" stop-color="#00c6fb"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#qiniu-kodo-g)"/>
+  <path d="M20 40a8 8 0 0 1 1.2-15.9A11 11 0 0 1 42.5 26 7.5 7.5 0 0 1 45 40z" fill="none" stroke="#fff" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M22 44h20l-2.4 9H24.4z" fill="none" stroke="#fff" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M27 44v6M32 44v6M37 44v6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>
+</svg><div><h1>Qiniu Kodo</h1><div class="sub">${escapeHTML(t.subtitle)}</div></div></header><main>`;
+          if (!connectionId) {
+            return html + `<p class="muted">${escapeHTML(t.noConnection)}</p></main>`;
+          }
+          html += `<h2>${escapeHTML(t.overview)}</h2>`;
+          if (statusError) {
+            html += `<div class="error">${escapeHTML(statusError)}</div>`;
+          } else if (!status) {
+            html += `<p class="muted">${escapeHTML(t.loading)}</p>`;
+          } else {
+            html += `<div class="cards">`;
+            html += card(t.accessKey, `<code>${escapeHTML(status.accessKey || "")}</code>`);
+            html += card(t.bucket, status.bucket ? `<code>${escapeHTML(status.bucket)}</code>` : `<span class="muted">${escapeHTML(t.none)}</span>`);
+            html += card(t.region, status.region && status.region !== "auto" ? escapeHTML(status.region) : escapeHTML(t.auto));
+            html += card(t.domain, status.domain ? `<code>${escapeHTML(status.domain)}</code>` : `<span class="muted">${escapeHTML(t.none)}</span>`);
+            if (status.bucket) {
+              html += card(t.private, `${status.private ? "🔒" : "🌍"} ${escapeHTML(status.private ? t.yes : t.no)}`);
+              html += card(t.domains, Array.isArray(status.domains) && status.domains.length
+                ? status.domains.map((d) => `<code>${escapeHTML(d)}</code>`).join("<br />")
+                : `<span class="muted">${escapeHTML(t.none)}</span>`);
+            }
+            html += card(t.readOnly, `<span class="badge ${status.readOnly ? "readonly" : ""}">${escapeHTML(status.readOnly ? t.yes : t.no)}</span>`);
+            if (typeof status.bucketCount === "number" && !status.bucket) {
+              html += card(t.bucketCount, String(status.bucketCount));
+            }
+            html += `</div>`;
+          }
+          html += `<h2>${escapeHTML(t.tools)}</h2><p class="muted">${escapeHTML(t.toolsHint)}</p>`;
+          if (!tools) {
+            html += `<p class="muted">${escapeHTML(t.loading)}</p>`;
+          } else if (!tools.tools?.length) {
+            html += `<p class="muted">${escapeHTML(t.emptyTools)}</p>`;
+          } else {
+            const accessLabel = { read: t.read, write: t.write, full: t.full };
+            for (const toolset of tools.toolsets || []) {
+              const entries = tools.tools.filter((tool) => tool.toolset === toolset.id);
+              if (!entries.length) continue;
+              html += `<section class="toolset"><h2>${escapeHTML(toolset.title)}<span>${escapeHTML(toolset.description || "")}</span></h2><table><thead><tr><th>${escapeHTML(t.tools)}</th><th>${escapeHTML(t.access)}</th></tr></thead><tbody>`;
+              for (const tool of entries) {
+                html += `<tr><td><code>${escapeHTML(tool.name)}</code><div class="muted">${escapeHTML(tool.description || "")}</div></td><td><span class="badge ${escapeHTML(tool.access)}">${escapeHTML(accessLabel[tool.access] || tool.access)}</span></td></tr>`;
+              }
+              html += `</tbody></table></section>`;
+            }
+          }
+          app.innerHTML = html + `</main>`;
+        }
+
+        async function refreshStatus() {
+          const connectionId = context?.connectionId || "";
+          if (!connectionId) {
+            status = null;
+            statusError = "";
+            render();
+            return;
+          }
+          const seq = ++requestSeq;
+          try {
+            const response = await window.dbxPlugin.invoke("qiniu/status", { connectionId });
+            if (seq !== requestSeq) return;
+            status = response;
+            statusError = "";
+          } catch (error) {
+            if (seq !== requestSeq) return;
+            status = null;
+            statusError = error?.message || String(error);
+          }
+          render();
+        }
+
+        async function loadTools() {
+          try {
+            tools = await window.dbxPlugin.invoke("qiniu/tools", {});
+          } catch {
+            tools = { toolsets: [], tools: [] };
+          }
+          render();
+        }
+
+        applyTheme(window.dbxPlugin?.theme);
+        const offContext = window.dbxPlugin?.onContext?.((value) => {
+          context = value || {};
+          status = null;
+          statusError = "";
+          render();
+          void refreshStatus();
+        });
+        const onEnv = (event) => {
+          const detail = event.detail || {};
+          if (typeof detail.locale === "string") setLocale(detail.locale);
+          if (detail.theme) applyTheme(detail.theme);
+          render();
+        };
+        document.addEventListener("dbx-plugin-env", onEnv);
+        window.dbxPlugin.ready.then(async (value) => {
+          context = value || {};
+          setLocale(window.dbxPlugin.locale || "en");
+          applyTheme(window.dbxPlugin.theme);
+          render();
+          await Promise.all([refreshStatus(), loadTools()]);
+        });
+        window.addEventListener("beforeunload", () => {
+          offContext?.();
+          document.removeEventListener("dbx-plugin-env", onEnv);
+        });
+      })();
+    </script>
+  </body>
+</html>

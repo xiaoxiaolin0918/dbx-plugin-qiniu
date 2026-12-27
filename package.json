@@ -1,0 +1,10 @@
+{
+  "name": "dbx-plugin-qiniu",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Qiniu Kodo object storage plugin for DBX: connection provider plus MCP/AI tools.",
+  "scripts": {
+    "test": "cd backend && go test ./...",
+    "build": "cd backend && go build -o ../bin/dbx-plugin-qiniu ."
+  }
+}

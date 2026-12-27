@@ -1,0 +1,5 @@
+/dist/
+/.dbx-dev/
+/backend/*.exe
+.DS_Store
+*.log

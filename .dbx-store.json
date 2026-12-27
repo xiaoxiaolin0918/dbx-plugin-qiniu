@@ -1,0 +1,17 @@
+{
+  "name": "Qiniu Kodo",
+  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
+  "icon": "assets/plugin.svg",
+  "tags": ["qiniu", "kodo", "object-storage", "storage", "cdn", "mcp"],
+  "permissions": [],
+  "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
+  "homepage": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
+  "license": "Apache-2.0",
+  "releaseNotes": "首个版本：在 DBX 中接入七牛云 Kodo 对象存储，提供 14 个 MCP/AI 工具（对象列举、元数据、预览与下载、上传、URL 拉取、复制、移动、删除；私有链接与图片处理链接；空间信息与空间列表；CDN 刷新与预取），支持只读连接、区域自动探测与访问域名配置。",
+  "localizations": {
+    "zh-CN": {
+      "name": "七牛云 Kodo",
+      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接表单，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。"
+    }
+  }
+}
