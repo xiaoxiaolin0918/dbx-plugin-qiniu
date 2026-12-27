@@ -6,20 +6,14 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/qiniu/go-sdk/v7/cdn"
-	clientv1 "github.com/qiniu/go-sdk/v7/client"
-	"github.com/qiniu/go-sdk/v7/storage"
 
 	dbxpluginsdk "github.com/t8y2/dbx/plugins/sdk/go/dbx-plugin-sdk"
 )
@@ -107,6 +101,62 @@ func TestCatalogMatchesManifest(t *testing.T) {
 	}
 	if len(catalog) != 14 {
 		t.Errorf("expected 14 tools, found %d", len(catalog))
+	}
+}
+
+// TestManifestFilesystemBinding pins the wiring the host relies on: the
+// connection provider must reference a declared filesystem provider, whose
+// scheme and root URI must agree with the sidecar's URI handling.
+func TestManifestFilesystemBinding(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var manifest struct {
+		Contributions []map[string]any `json:"contributions"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	providers := map[string]bool{}
+	connectionProviders := 0
+	for _, contribution := range manifest.Contributions {
+		switch contribution["type"] {
+		case "filesystem-provider":
+			if contribution["id"] != filesystemProviderID {
+				t.Errorf("filesystem provider id %v does not match the sidecar constant %q", contribution["id"], filesystemProviderID)
+			}
+			schemes, _ := contribution["schemes"].([]any)
+			if len(schemes) != 1 || schemes[0] != filesystemScheme {
+				t.Errorf("filesystem provider must declare the %q scheme only: %v", filesystemScheme, schemes)
+			}
+			root, _ := contribution["root_uri"].(string)
+			if !strings.HasPrefix(root, filesystemScheme+":/") {
+				t.Errorf("root_uri must use the %q scheme: %q", filesystemScheme, root)
+			}
+			capabilities, _ := contribution["capabilities"].([]any)
+			declared := map[string]bool{}
+			for _, capability := range capabilities {
+				declared[capability.(string)] = true
+			}
+			for _, needed := range []string{"read", "write", "delete", "rename", "mkdir"} {
+				if !declared[needed] {
+					t.Errorf("filesystem provider should declare %q", needed)
+				}
+			}
+			providers[contribution["id"].(string)] = true
+		case "connection-provider":
+			connectionProviders++
+			if bound, _ := contribution["filesystem_provider"].(string); !providers[bound] && bound != filesystemProviderID {
+				t.Errorf("connection provider references undeclared filesystem provider %q", bound)
+			}
+			if _, hasWorkbench := contribution["workbench"]; hasWorkbench {
+				t.Error("a workbench binding would take precedence over the file manager")
+			}
+		}
+	}
+	if connectionProviders != 1 {
+		t.Errorf("expected one connection provider, found %d", connectionProviders)
 	}
 }
 
@@ -241,279 +291,6 @@ func TestPrivateURLSigning(t *testing.T) {
 	}
 }
 
-// ---- fake Qiniu API ----
-
-type recordedRequest struct {
-	method        string
-	host          string
-	path          string
-	query         url.Values
-	authorization string
-	body          []byte
-	form          url.Values
-}
-
-type fakeQiniu struct {
-	server        *httptest.Server
-	mu            sync.Mutex
-	requests      []recordedRequest
-	unknown       []string
-	bucketPrivate int
-	listItems     []map[string]any
-	listMarker    string
-	uploadToken   string
-}
-
-func newFakeQiniu(t *testing.T) *fakeQiniu {
-	fake := &fakeQiniu{listItems: []map[string]any{
-		{"key": "docs/a.txt", "putTime": 17000000000000000, "hash": "Ha", "fsize": 12, "mimeType": "text/plain", "type": 0, "status": 0, "md5": "ma"},
-		{"key": "docs/b.bin", "putTime": 17000001000000000, "hash": "Hb", "fsize": 2048, "mimeType": "application/octet-stream", "type": 1, "status": 1},
-	}}
-	fake.server = httptest.NewServer(http.HandlerFunc(fake.handle))
-	t.Cleanup(fake.server.Close)
-	return fake
-}
-
-func (f *fakeQiniu) host() string {
-	parsed, _ := url.Parse(f.server.URL)
-	return parsed.Host
-}
-
-func (f *fakeQiniu) httpClient() *http.Client {
-	return &http.Client{Transport: rewriteTransport{target: f.server.URL}}
-}
-
-// rewriteTransport sends every request to the fake server while preserving
-// the original Host header, so SDK requests for rs/rsf/uc hosts land here.
-type rewriteTransport struct {
-	target string
-}
-
-func (r rewriteTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	target, _ := url.Parse(r.target)
-	clone := request.Clone(request.Context())
-	clone.URL.Scheme = target.Scheme
-	clone.URL.Host = target.Host
-	return http.DefaultTransport.RoundTrip(clone)
-}
-
-func (f *fakeQiniu) handle(w http.ResponseWriter, r *http.Request) {
-	record := recordedRequest{method: r.Method, host: r.Host, path: r.URL.Path, query: r.URL.Query(), authorization: r.Header.Get("Authorization")}
-	// Form bodies must be parsed before anything reads the stream; only
-	// non-form payloads (JSON) are kept raw.
-	switch contentType := r.Header.Get("Content-Type"); {
-	case strings.HasPrefix(contentType, "multipart/form-data"):
-		if err := r.ParseMultipartForm(32 << 20); err == nil {
-			record.form = r.MultipartForm.Value
-			if files := r.MultipartForm.File["file"]; len(files) > 0 {
-				if file, err := files[0].Open(); err == nil {
-					record.body, _ = io.ReadAll(io.LimitReader(file, 8<<20))
-					file.Close()
-				}
-			}
-		}
-	case strings.HasPrefix(contentType, "application/x-www-form-urlencoded"):
-		if err := r.ParseForm(); err == nil {
-			record.form = r.PostForm
-		}
-	default:
-		record.body, _ = io.ReadAll(io.LimitReader(r.Body, 8<<20))
-	}
-	f.mu.Lock()
-	f.requests = append(f.requests, record)
-	f.mu.Unlock()
-
-	// The SDK's anti-hijacking interceptor rejects responses without a
-	// request id header, so every fake answer carries one.
-	w.Header().Set("X-Reqid", "fake-reqid")
-	writeJSON := func(status int, payload any) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(payload)
-	}
-	path := r.URL.Path
-	// /list is a form POST in the SDK; other endpoints use the URL query.
-	parameters := r.URL.Query()
-	if path == "/list" {
-		_ = r.ParseForm()
-		parameters = r.Form
-	}
-	switch {
-	case path == "/v2/tune/refresh":
-		writeJSON(http.StatusOK, map[string]any{"code": 200, "requestId": "req-refresh", "urlQuotaDay": 100, "urlSurplusDay": 99, "dirQuotaDay": 10, "dirSurplusDay": 10})
-	case path == "/v2/tune/prefetch":
-		writeJSON(http.StatusOK, map[string]any{"code": 200, "requestId": "req-prefetch", "quotaDay": 10, "surplusDay": 9})
-	case path == "/buckets":
-		writeJSON(http.StatusOK, []string{"bucket-b", "bucket-a"})
-	case strings.HasPrefix(path, "/v2/bucketInfo"):
-		writeJSON(http.StatusOK, map[string]any{"private": f.bucketPrivate, "protected": 0, "max_age": 86400, "ctime": "2025-01-01T00:00:00+08:00", "region": "z0"})
-	case strings.HasPrefix(path, "/getbucketquota"):
-		writeJSON(http.StatusOK, map[string]any{"size": 1073741824, "count": 100})
-	case strings.Contains(path, "domain"):
-		writeJSON(http.StatusOK, []map[string]any{{"domain": "cdn.example.com", "tbl": "bucket-a"}, {"domain": "cdn2.example.com", "tbl": "bucket-a"}})
-	case path == "/v4/query" || path == "/v2/query":
-		writeJSON(http.StatusOK, map[string]any{"hosts": []map[string]any{{"region": "z0", "up": map[string]any{"domains": []string{"up.qiniup.com"}}, "io": map[string]any{"domains": []string{"iovip.qiniuio.com"}}, "rs": map[string]any{"domains": []string{"rs-z0.qiniuapi.com"}}, "rsf": map[string]any{"domains": []string{"rsf-z0.qiniuapi.com"}}}}, "ttl": 86400})
-	case path == "/list":
-		items := f.listItems
-		if parameters.Get("marker") == "m2" {
-			items = []map[string]any{{"key": "docs/c.txt", "putTime": 17000002000000000, "hash": "Hc", "fsize": 3, "mimeType": "text/plain"}}
-		}
-		writeJSON(http.StatusOK, map[string]any{"items": items, "marker": f.listMarker})
-	case path == "/batch":
-		_ = r.ParseForm()
-		operations := r.PostForm["op"]
-		responses := make([]map[string]any, 0, len(operations))
-		for _, operation := range operations {
-			responses = append(responses, f.batchResponse(operation))
-		}
-		writeJSON(http.StatusOK, responses)
-	case strings.HasPrefix(path, "/copy/") || strings.HasPrefix(path, "/move/"):
-		if strings.HasSuffix(path, "/force/0") {
-			writeJSON(http.StatusOK, map[string]any{})
-		} else {
-			writeJSON(http.StatusOK, map[string]any{})
-		}
-	case strings.HasPrefix(path, "/fetch/"):
-		writeJSON(http.StatusOK, map[string]any{"hash": "Fh", "fsize": 11, "mimeType": "text/plain", "key": "fetched.txt"})
-	case r.Method == http.MethodPost && path == "/":
-		f.mu.Lock()
-		f.uploadToken = record.form.Get("token")
-		f.mu.Unlock()
-		writeJSON(http.StatusOK, map[string]any{"key": record.form.Get("key"), "hash": "Uh", "fsize": "5", "mimeType": "text/plain"})
-	case r.Method == http.MethodGet && path == "/docs/a.txt":
-		if f.bucketPrivate == 1 {
-			if parameters.Get("token") == "" || parameters.Get("e") == "" {
-				writeJSON(http.StatusUnauthorized, map[string]any{"error": "token required"})
-				return
-			}
-		}
-		if r.Header.Get("Range") != "" {
-			w.Header().Set("Content-Type", "text/plain")
-			w.Header().Set("Content-Length", "5")
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write([]byte("hello"))
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte("hello world"))
-	default:
-		f.mu.Lock()
-		f.unknown = append(f.unknown, r.Method+" "+r.Host+path)
-		f.mu.Unlock()
-		writeJSON(http.StatusNotFound, map[string]any{"error": "unknown fake endpoint"})
-	}
-}
-
-// batchResponse answers one /batch operation; the encoded entry reveals
-// which key the op refers to so missing keys can answer 612.
-func (f *fakeQiniu) batchResponse(operation string) map[string]any {
-	parts := strings.Split(strings.TrimPrefix(operation, "/"), "/")
-	key := ""
-	if len(parts) >= 2 {
-		if decoded, err := base64.URLEncoding.DecodeString(parts[1]); err == nil {
-			if _, parsed, found := strings.Cut(string(decoded), ":"); found {
-				key = parsed
-			}
-		}
-	}
-	if strings.Contains(key, "missing") {
-		return map[string]any{"code": 612, "data": map[string]any{"error": "no such file or directory"}}
-	}
-	if parts[0] == "delete" {
-		return map[string]any{"code": 200}
-	}
-	return map[string]any{"code": 200, "data": map[string]any{"fsize": 12, "hash": "Ha", "mimeType": "text/plain", "putTime": 17000000000000000, "md5": "ma", "type": 0, "status": 0}}
-}
-
-func (f *fakeQiniu) recorded(t *testing.T, method, pathOrPrefix string) recordedRequest {
-	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for index := len(f.requests) - 1; index >= 0; index-- {
-		record := f.requests[index]
-		if record.method == method && (record.path == pathOrPrefix || strings.HasPrefix(record.path, pathOrPrefix)) {
-			return record
-		}
-	}
-	t.Fatalf("no %s %s request recorded; got %+v", method, pathOrPrefix, f.requests)
-	return recordedRequest{}
-}
-
-func (f *fakeQiniu) assertNoUnknown(t *testing.T) {
-	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.unknown) > 0 {
-		t.Fatalf("fake server received unexpected requests: %v", f.unknown)
-	}
-}
-
-func newTestClient(t *testing.T, fake *fakeQiniu, configuration connectionConfig) *qiniuClient {
-	t.Helper()
-	configuration.accessKey = "AK"
-	configuration.secretKey = "SK"
-	if configuration.regionID == "" {
-		configuration.regionID = "z0"
-	}
-	if configuration.timeout == 0 {
-		configuration.timeout = 5 * time.Second
-	}
-	if configuration.bucket == "" {
-		configuration.bucket = "bucket-a"
-	}
-	client := newQiniuClient(configuration)
-	client.httpClient = fake.httpClient()
-	client.bm = storage.NewBucketManagerEx(client.mac, client.storageCfg, &clientv1.Client{Client: fake.httpClient()})
-	client.uploader = storage.NewFormUploaderEx(client.storageCfg, &clientv1.Client{Client: fake.httpClient()})
-	return client
-}
-
-// callTool runs one MCP tool against the single registered connection and
-// returns the text payload plus the isError flag.
-func callTool(t *testing.T, client *qiniuClient, name string, arguments map[string]any) (string, bool) {
-	t.Helper()
-	p := &plugin{clients: map[string]*qiniuClient{"c1": client}}
-	result, pluginError := p.callMCPTool(map[string]any{"tool": name, "arguments": arguments})
-	if pluginError != nil {
-		t.Fatalf("%s: plugin error %s", name, pluginError.Message)
-	}
-	payload, _ := result.(map[string]any)
-	content, _ := payload["content"].([]any)
-	text, _ := content[0].(map[string]any)["text"].(string)
-	failed, _ := payload["isError"].(bool)
-	return text, failed
-}
-
-func mustSucceed(t *testing.T, name, text string, failed bool) {
-	t.Helper()
-	if failed {
-		t.Fatalf("%s failed: %s", name, text)
-	}
-}
-
-func mustFail(t *testing.T, name, text string, failed bool) string {
-	t.Helper()
-	if !failed {
-		t.Fatalf("%s unexpectedly succeeded: %s", name, text)
-	}
-	return text
-}
-
-func decodeUploadPolicy(t *testing.T, token string) map[string]any {
-	t.Helper()
-	for _, part := range strings.Split(token, ":") {
-		if decoded, err := base64.URLEncoding.DecodeString(part); err == nil && strings.Contains(string(decoded), "scope") {
-			policy := map[string]any{}
-			if err := json.Unmarshal(decoded, &policy); err != nil {
-				t.Fatalf("policy is not JSON: %v", err)
-			}
-			return policy
-		}
-	}
-	t.Fatalf("no encoded policy found in token %q", token)
-	return nil
-}
-
 // ---- tool tests ----
 
 func TestListObjects(t *testing.T) {
@@ -521,7 +298,7 @@ func TestListObjects(t *testing.T) {
 	client := newTestClient(t, fake, connectionConfig{})
 	text, failed := callTool(t, client, "list_objects", map[string]any{"prefix": "docs/", "limit": 50})
 	mustSucceed(t, "list_objects", text, failed)
-	for _, expected := range []string{"docs/a.txt", "docs/b.bin", "12 B", "2.00 KiB", "text/plain", "低频存储", "disabled"} {
+	for _, expected := range []string{"docs/a.txt", "docs/b.bin", "11 B", "3 B", "text/plain", "enabled"} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("list output missing %q:\n%s", expected, text)
 		}
@@ -537,16 +314,16 @@ func TestListObjects(t *testing.T) {
 	fake.assertNoUnknown(t)
 
 	fake.mu.Lock()
-	fake.listMarker = "m2"
+	fake.pageSize = 1
 	fake.mu.Unlock()
 	text, failed = callTool(t, client, "list_objects", map[string]any{})
 	mustSucceed(t, "list_objects with marker", text, failed)
-	if !strings.Contains(text, `marker="m2"`) {
-		t.Errorf("marker hint missing: %s", text)
+	if !strings.Contains(text, `marker="docs/a.txt"`) || strings.Contains(text, "docs/b.bin") {
+		t.Errorf("first page should hold one item and a marker: %s", text)
 	}
-	text, failed = callTool(t, client, "list_objects", map[string]any{"marker": "m2"})
+	text, failed = callTool(t, client, "list_objects", map[string]any{"marker": "docs/a.txt"})
 	mustSucceed(t, "list_objects marker page", text, failed)
-	if !strings.Contains(text, "docs/c.txt") {
+	if !strings.Contains(text, "docs/b.bin") || strings.Contains(text, "docs/a.txt") {
 		t.Errorf("second page missing: %s", text)
 	}
 }
@@ -556,7 +333,7 @@ func TestStatObjects(t *testing.T) {
 	client := newTestClient(t, fake, connectionConfig{})
 	text, failed := callTool(t, client, "stat_objects", map[string]any{"keys": []any{"docs/a.txt", "/docs/missing.txt"}})
 	mustSucceed(t, "stat_objects", text, failed)
-	for _, expected := range []string{"size:     12 B", "hash:     Ha", "md5:      ma", "docs/missing.txt\terror 612"} {
+	for _, expected := range []string{"size:     11 B (11 bytes)", "hash:     H11", "md5:      ma", "docs/missing.txt\terror 612"} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("stat output missing %q:\n%s", expected, text)
 		}
@@ -584,7 +361,7 @@ func TestGetObjectPreviewAndSave(t *testing.T) {
 	}
 
 	fake.mu.Lock()
-	fake.bucketPrivate = 1
+	fake.private["bucket-a"] = true
 	fake.mu.Unlock()
 	privateClient := newTestClient(t, fake, connectionConfig{domain: fake.host()})
 	text, failed = callTool(t, privateClient, "get_object", map[string]any{"key": "docs/a.txt"})
@@ -668,10 +445,13 @@ func TestCopyMoveDeleteAndFetch(t *testing.T) {
 	if record := fake.recorded(t, http.MethodPost, "/copy/"); strings.Contains(record.path, "/force") {
 		t.Errorf("copy without overwrite must not force: %s", record.path)
 	}
-	text, failed = callTool(t, client, "move_object", map[string]any{"source_key": "docs/a.txt", "dest_bucket": "bucket-b", "overwrite": true})
+	text, failed = callTool(t, client, "move_object", map[string]any{"source_key": "docs/copy.txt", "dest_bucket": "bucket-b", "overwrite": true})
 	mustSucceed(t, "move_object", text, failed)
-	if !strings.Contains(text, "bucket-a/docs/a.txt -> bucket-b/docs/a.txt") {
+	if !strings.Contains(text, "bucket-a/docs/copy.txt -> bucket-b/docs/copy.txt") {
 		t.Errorf("move summary: %s", text)
+	}
+	if fake.object("bucket-b", "docs/copy.txt") == nil || fake.object("bucket-a", "docs/copy.txt") != nil {
+		t.Errorf("move must relocate the object")
 	}
 	if record := fake.recorded(t, http.MethodPost, "/move/"); !strings.HasSuffix(record.path, "/force/true") {
 		t.Errorf("move with overwrite must force: %s", record.path)

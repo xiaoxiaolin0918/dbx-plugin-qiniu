@@ -220,6 +220,15 @@ func guessMIMEType(content []byte, fallback string) string {
 	return fallback
 }
 
+// readAllBounded reads at most limit bytes, so a server that ignores the
+// Range header still cannot push more than the caller asked for.
+func readAllBounded(reader io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return []byte{}, nil
+	}
+	return io.ReadAll(io.LimitReader(reader, limit))
+}
+
 func (c *qiniuClient) readLocalFile(path string, limit int64) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {

@@ -3,9 +3,9 @@
   "manifest_version": 1,
   "id": "io.github.xiaoxiaolin.qiniu",
   "name": "Qiniu Kodo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "xiaoxiaolin",
-  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
+  "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider that opens DBX's built-in file manager for browsing and previewing objects, plus MCP/AI tools for listing, previewing, uploading, fetching, copying, moving and deleting objects, signing private links, inspecting buckets and domains, and refreshing or prefetching CDN URLs.",
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "homepage": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
   "icon": "assets/plugin.svg",
@@ -16,10 +16,6 @@
   "entrypoints": {
     "backend": {
       "executable": "bin/dbx-plugin-qiniu"
-    },
-    "ui": {
-      "root": "ui",
-      "entry": "ui/index.html"
     }
   },
   "contributions": [
@@ -29,8 +25,7 @@
       "label": "Qiniu Kodo connection",
       "icon": "assets/plugin.svg",
       "database_type": "qiniu",
-      "description": "Connect to Qiniu Kodo object storage with an AccessKey / SecretKey pair.",
-      "workbench": "io.github.xiaoxiaolin.qiniu.workbench",
+      "description": "Connect to Qiniu Kodo object storage with an AccessKey / SecretKey pair and browse it in the DBX file manager.",
       "capabilities": [
         "test",
         "connect",
@@ -83,13 +78,34 @@
           "required": true,
           "description": "Storage region. Automatic asks the Qiniu UC service per bucket, which works for buckets in any region.",
           "options": [
-            { "value": "auto", "label": "Automatic" },
-            { "value": "z0", "label": "East China - Zhejiang (z0)" },
-            { "value": "z1", "label": "North China - Hebei (z1)" },
-            { "value": "z2", "label": "South China - Guangdong (z2)" },
-            { "value": "cn-east-2", "label": "East China - Zhejiang 2 (cn-east-2)" },
-            { "value": "na0", "label": "North America (na0)" },
-            { "value": "as0", "label": "Southeast Asia (as0)" }
+            {
+              "value": "auto",
+              "label": "Automatic"
+            },
+            {
+              "value": "z0",
+              "label": "East China - Zhejiang (z0)"
+            },
+            {
+              "value": "z1",
+              "label": "North China - Hebei (z1)"
+            },
+            {
+              "value": "z2",
+              "label": "South China - Guangdong (z2)"
+            },
+            {
+              "value": "cn-east-2",
+              "label": "East China - Zhejiang 2 (cn-east-2)"
+            },
+            {
+              "value": "na0",
+              "label": "North America (na0)"
+            },
+            {
+              "value": "as0",
+              "label": "Southeast Asia (as0)"
+            }
           ]
         },
         {
@@ -111,14 +127,26 @@
           "required": false,
           "description": "Timeout for each Qiniu API request, 1-300 seconds."
         }
-      ]
+      ],
+      "filesystem_provider": "io.github.xiaoxiaolin.qiniu.filesystem"
     },
     {
-      "type": "workbench",
-      "id": "io.github.xiaoxiaolin.qiniu.workbench",
+      "type": "filesystem-provider",
+      "id": "io.github.xiaoxiaolin.qiniu.filesystem",
       "label": "Qiniu Kodo",
-      "description": "Connection overview and the MCP tools exposed for this Qiniu Kodo connection.",
-      "icon": "assets/plugin.svg"
+      "description": "Buckets and objects in Qiniu Kodo object storage, shown in the DBX file manager.",
+      "icon": "assets/plugin.svg",
+      "schemes": [
+        "qiniu"
+      ],
+      "root_uri": "qiniu:/",
+      "capabilities": [
+        "read",
+        "write",
+        "delete",
+        "rename",
+        "mkdir"
+      ]
     },
     {
       "type": "mcp",
@@ -149,31 +177,73 @@
         }
       ],
       "tools": {
-        "list_objects": { "toolset": "objects", "access": "read" },
-        "stat_objects": { "toolset": "objects", "access": "read" },
-        "get_object": { "toolset": "objects", "access": "read" },
-        "upload_object": { "toolset": "objects", "access": "write" },
-        "fetch_url": { "toolset": "objects", "access": "write" },
-        "copy_object": { "toolset": "objects", "access": "write" },
-        "move_object": { "toolset": "objects", "access": "write" },
-        "delete_objects": { "toolset": "objects", "access": "full" },
-        "sign_private_url": { "toolset": "share", "access": "read" },
-        "build_image_url": { "toolset": "share", "access": "read" },
-        "get_bucket_info": { "toolset": "bucket", "access": "read" },
-        "list_buckets": { "toolset": "bucket", "access": "read" },
-        "refresh_urls": { "toolset": "cdn", "access": "write" },
-        "prefetch_urls": { "toolset": "cdn", "access": "write" }
+        "list_objects": {
+          "toolset": "objects",
+          "access": "read"
+        },
+        "stat_objects": {
+          "toolset": "objects",
+          "access": "read"
+        },
+        "get_object": {
+          "toolset": "objects",
+          "access": "read"
+        },
+        "upload_object": {
+          "toolset": "objects",
+          "access": "write"
+        },
+        "fetch_url": {
+          "toolset": "objects",
+          "access": "write"
+        },
+        "copy_object": {
+          "toolset": "objects",
+          "access": "write"
+        },
+        "move_object": {
+          "toolset": "objects",
+          "access": "write"
+        },
+        "delete_objects": {
+          "toolset": "objects",
+          "access": "full"
+        },
+        "sign_private_url": {
+          "toolset": "share",
+          "access": "read"
+        },
+        "build_image_url": {
+          "toolset": "share",
+          "access": "read"
+        },
+        "get_bucket_info": {
+          "toolset": "bucket",
+          "access": "read"
+        },
+        "list_buckets": {
+          "toolset": "bucket",
+          "access": "read"
+        },
+        "refresh_urls": {
+          "toolset": "cdn",
+          "access": "write"
+        },
+        "prefetch_urls": {
+          "toolset": "cdn",
+          "access": "write"
+        }
       }
     }
   ],
   "localizations": {
     "zh-CN": {
       "name": "七牛云 Kodo",
-      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接表单，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。",
+      "description": "在 DBX 中操作七牛云 Kodo 对象存储：连接后打开 DBX 内置文件管理器浏览与预览对象，以及对象列举、预览、上传、URL 拉取、复制、移动与删除，私有链接签名与图片处理链接，空间信息与域名，CDN 刷新与预取等 MCP/AI 工具。",
       "contributions": {
         "io.github.xiaoxiaolin.qiniu.connection": {
           "label": "七牛云 Kodo 连接",
-          "description": "使用 AccessKey / SecretKey 连接七牛云 Kodo 对象存储。",
+          "description": "使用 AccessKey / SecretKey 连接七牛云 Kodo 对象存储，并在 DBX 文件管理器中浏览。",
           "fields": {
             "display_name": {
               "label": "连接名称"
@@ -213,12 +283,12 @@
             }
           }
         },
-        "io.github.xiaoxiaolin.qiniu.workbench": {
-          "label": "七牛云 Kodo",
-          "description": "连接概览，以及该七牛连接可用的 MCP 工具。"
-        },
         "io.github.xiaoxiaolin.qiniu.mcp": {
           "description": "七牛云 Kodo MCP 工具：对象列举、预览、上传、URL 拉取、复制、移动与删除；私有链接签名与图片处理链接；空间信息与空间列举；CDN 刷新与预取。"
+        },
+        "io.github.xiaoxiaolin.qiniu.filesystem": {
+          "label": "七牛云 Kodo",
+          "description": "七牛云 Kodo 对象存储中的空间与对象，在 DBX 文件管理器中展示。"
         }
       }
     }

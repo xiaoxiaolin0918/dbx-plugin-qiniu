@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginID               = "io.github.xiaoxiaolin.qiniu"
-	pluginVersion          = "0.1.0"
+	pluginVersion          = "0.2.0"
 	connectionProviderID   = pluginID + ".connection"
 	connectionDatabaseType = "qiniu"
 )
@@ -57,6 +57,18 @@ func (p *plugin) Handle(
 		})
 	case "qiniu/tools":
 		return qiniuToolsResult(), nil
+	case "filesystem/list":
+		return p.fsList(values)
+	case "filesystem/read":
+		return p.fsRead(values)
+	case "filesystem/write":
+		return p.fsWrite(values)
+	case "filesystem/createDirectory":
+		return p.fsCreateDirectory(values)
+	case "filesystem/delete":
+		return p.fsDelete(values)
+	case "filesystem/rename":
+		return p.fsRename(values)
 	case "mcp/tools":
 		return mcpToolsResult(), nil
 	case "mcp/call":
