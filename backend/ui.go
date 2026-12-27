@@ -23,9 +23,9 @@ func (p *plugin) uiBuckets(values map[string]any) (any, *dbxpluginsdk.PluginErro
 	}
 	items := make([]map[string]any, 0, len(buckets))
 	for _, bucket := range buckets {
-		item := map[string]any{"name": bucket, "default": bucket == client.cfg.bucket}
-		// Best effort: a bucket without a resolvable domain keeps an empty
-		// list and the link builder reports it on demand.
+		// domains is always present: an empty array means the lookup
+		// failed or the bucket has nothing bound, so the UI can say so.
+		item := map[string]any{"name": bucket, "default": bucket == client.cfg.bucket, "domains": []string{}}
 		if domains, err := client.bucketDomains(ctx, bucket); err == nil {
 			names := make([]string, 0, len(domains))
 			for _, info := range domains {

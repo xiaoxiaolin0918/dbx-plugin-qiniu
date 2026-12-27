@@ -56,7 +56,15 @@
 
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
-  const bucketDomains = $derived(buckets.find((item) => item.name === bucket)?.domains || null);
+  // Domains are bucket-scoped. The connection's configured domain serves
+  // the default bucket, so it joins the front of that bucket's list.
+  const chipDomains = $derived.by(() => {
+    const info = buckets.find((item) => item.name === bucket);
+    if (!info) return null;
+    const list = [...(info.domains || [])];
+    if (info.default && domain && !list.includes(domain)) list.unshift(domain);
+    return list;
+  });
 
   function showToast(message) {
     toast = message;
@@ -576,14 +584,14 @@
         <span class="crumb-sep">/</span>
         <button class="crumb" type="button" onclick={() => jumpTo(index)}>{safeDecode(segment)}</button>
       {/each}
-      {#if bucketDomains?.length}
+      {#if chipDomains?.length}
         <button
           class="domain-chip"
           type="button"
-          title={bucketDomains.join("\n")}
-          onclick={() => void copyText(bucketDomains[0], t("domainCopied"))}
-        >🔗 {bucketDomains[0]}</button>
-      {:else if bucketDomains !== null}
+          title={chipDomains.join("\n")}
+          onclick={() => void copyText(chipDomains[0], t("domainCopied"))}
+        >🔗 {chipDomains[0]}</button>
+      {:else if chipDomains !== null}
         <span class="domain-chip muted">{t("noDomain")}</span>
       {/if}
       <span class="spacer"></span>
