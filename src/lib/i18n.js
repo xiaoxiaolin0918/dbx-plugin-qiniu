@@ -69,6 +69,8 @@ const STRINGS = {
     nextPage: "下一页",
     pageInfo: "第 {page} 页",
     perPage: "每页",
+    noDomain: "未绑定域名",
+    domainCopied: "域名已复制",
   },
   en: {
     title: "Qiniu Kodo",
@@ -138,6 +140,8 @@ const STRINGS = {
     nextPage: "Next",
     pageInfo: "Page {page}",
     perPage: "Per page",
+    noDomain: "No domain bound",
+    domainCopied: "Domain copied",
   },
 };
 

@@ -56,6 +56,7 @@
 
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
+  const bucketDomains = $derived(buckets.find((item) => item.name === bucket)?.domains || null);
 
   function showToast(message) {
     toast = message;
@@ -474,13 +475,17 @@
     }
   }
 
-  async function copyLink() {
+  async function copyText(value, message) {
     try {
-      await navigator.clipboard.writeText(dialog.url);
-      showToast(t("linkCopied"));
+      await navigator.clipboard.writeText(value);
+      showToast(message || t("linkCopied"));
     } catch {
-      /* clipboard may be blocked; the field stays selectable */
+      /* clipboard may be blocked; the value stays selectable */
     }
+  }
+
+  async function copyLink() {
+    await copyText(dialog.url);
   }
 
   // ---- drag & drop ----
@@ -571,12 +576,23 @@
         <span class="crumb-sep">/</span>
         <button class="crumb" type="button" onclick={() => jumpTo(index)}>{safeDecode(segment)}</button>
       {/each}
+      {#if bucketDomains?.length}
+        <button
+          class="domain-chip"
+          type="button"
+          title={bucketDomains.join("\n")}
+          onclick={() => void copyText(bucketDomains[0], t("domainCopied"))}
+        >🔗 {bucketDomains[0]}</button>
+      {:else if bucketDomains !== null}
+        <span class="domain-chip muted">{t("noDomain")}</span>
+      {/if}
       <span class="spacer"></span>
       <span class="muted small">{t("itemsCount", { count: entries.length })}</span>
     </nav>
 
     <div class="columns">
       <section class="list-pane">
+        <div class="list-scroll">
         {#if loading}
           <div class="placeholder muted">{t("loading")}</div>
         {:else if listError}
@@ -624,6 +640,7 @@
             {/each}
           </div>
         {/if}
+        </div>
         {#if !loading && (entries.length > 0 || page > 1)}
           <div class="pager">
             <button class="btn" type="button" disabled={page === 1 || loadingMore} onclick={() => void load("prev")}>‹ {t("prevPage")}</button>
@@ -832,9 +849,19 @@
   .crumb { font: inherit; font-size: 12px; border: none; background: none; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 4px; }
   .crumb:hover { background: var(--color-muted, #f5f5f5); }
   .crumb-sep { color: var(--color-muted-foreground, #777); }
+  .domain-chip {
+    font-size: 11px; padding: 2px 9px; border-radius: 999px; margin-left: 6px;
+    max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: var(--color-muted, #f5f5f5);
+    border: none; color: var(--color-muted-foreground, #777);
+    font-family: var(--font-mono, Consolas, monospace);
+  }
+  button.domain-chip { cursor: pointer; }
+  button.domain-chip:hover { color: var(--color-foreground, #111); }
 
   .columns { flex: 1; display: flex; min-height: 0; }
-  .list-pane { flex: 1.4; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
+  .list-pane { flex: 1.4; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .list-scroll { flex: 1; min-height: 0; overflow: auto; }
   .preview-pane {
     flex: 1; min-width: 260px; display: flex; flex-direction: column;
     border-left: 1px solid var(--color-border, #e5e5e5);
