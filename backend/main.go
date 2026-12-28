@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginID               = "io.github.xiaoxiaolin.qiniu"
-	pluginVersion          = "0.3.9"
+	pluginVersion          = "0.4.0"
 	connectionProviderID   = pluginID + ".connection"
 	connectionDatabaseType = "qiniu"
 )

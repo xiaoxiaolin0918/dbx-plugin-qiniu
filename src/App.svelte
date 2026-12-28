@@ -19,6 +19,7 @@
 
   let buckets = $state([]);
   let bucket = $state("");
+  let domainMap = $state({});
   let prefix = $state("");
   let entries = $state([]);
   let cursor = $state("");
@@ -58,14 +59,16 @@
 
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
-  // Domains are bucket-scoped. The connection's configured domain serves
-  // the default bucket, and since the domain-list API can be denied for
-  // scoped keys, it also backs every other bucket whose bound list came
-  // back empty — that is what links actually fall back to.
+  // Domains are bucket-scoped. The hand-configured map wins, then the
+  // bucket's bound list, and the connection's configured domain backs the
+  // default bucket and any bucket whose bound list came back empty.
   const chipDomains = $derived.by(() => {
     const info = buckets.find((item) => item.name === bucket);
     if (!info) return null;
-    const list = [...(info.domains || [])];
+    const mapped = domainMap[bucket];
+    const list = mapped
+      ? [mapped, ...((info.domains || []).filter((item) => item !== mapped))]
+      : [...(info.domains || [])];
     if (domain && !list.includes(domain) && (info.default || list.length === 0)) list.unshift(domain);
     return list;
   });
@@ -106,6 +109,7 @@
     try {
       const info = await bridge().invoke("qiniu/buckets", { connectionId }, { timeoutMs: 60000 });
       buckets = info.buckets || [];
+      domainMap = info.domainMap || {};
       readOnly = Boolean(info.readOnly);
       domain = info.domain || "";
       let restored = {};

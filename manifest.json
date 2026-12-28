@@ -3,7 +3,7 @@
   "manifest_version": 1,
   "id": "io.github.xiaoxiaolin.qiniu",
   "name": "Qiniu Kodo",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "publisher": "xiaoxiaolin",
   "description": "Operate Qiniu Cloud Kodo object storage from DBX: a connection provider whose workbench browses buckets and objects with folder navigation, text and image preview, chunked upload and download, drag-and-drop folders, rename, move, delete and shareable links, plus MCP/AI tools for the same operations, bucket info and CDN refresh.",
   "source": "https://github.com/xiaoxiaolin0918/dbx-plugin-qiniu",
@@ -121,6 +121,16 @@
           "required": false,
           "placeholder": "cdn.example.com",
           "description": "Optional. Access domain of the connection's default bucket (host only). Domains of other buckets are resolved from their bindings automatically, or passed per call."
+        },
+        {
+          "key": "domain_map",
+          "label": "Domain map",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "required": false,
+          "placeholder": "bucket-a=cdn.example.com;bucket-b=cdn2.example.com",
+          "description": "Optional. Hand-configured per-bucket domains, one bucket=domain pair each, separated by ; or newlines. These win over the API lookup, which some scoped keys cannot call."
         },
         {
           "key": "connect_timeout_secs",
@@ -292,6 +302,11 @@
             "connect_timeout_secs": {
               "label": "请求超时（秒）",
               "description": "每次七牛 API 请求的超时时间，范围 1-300 秒。"
+            },
+            "domain_map": {
+              "label": "域名映射",
+              "placeholder": "bucket-a=cdn.example.com;bucket-b=cdn2.example.com",
+              "description": "可选。手动指定每个空间访问域名，每条为 空间名=域名，用分号或换行分隔。优先于接口自动查询（部分受限密钥查询不到时用它）。"
             }
           }
         },

@@ -57,6 +57,7 @@ type connectionConfig struct {
 	bucket    string
 	regionID  string // "auto" or a Qiniu region id
 	domain    string
+	domainMap map[string]string // per-bucket overrides configured by hand
 	timeout   time.Duration
 	readOnly  bool
 }
@@ -133,6 +134,11 @@ func parseConnectionConfig(values map[string]any) (connectionConfig, *dbxplugins
 	if rawDomain != "" && configuration.domain == "" {
 		return connectionConfig{}, invalidParams("Access domain must be a host name such as cdn.example.com")
 	}
+	domainMap, mapError := parseDomainMap(stringValue(external["domain_map"]))
+	if mapError != nil {
+		return connectionConfig{}, invalidParams(mapError.Error())
+	}
+	configuration.domainMap = domainMap
 
 	timeoutSeconds := int64(defaultRequestTimeout / time.Second)
 	if rawSeconds, ok := int64Value(external["connect_timeout_secs"]); ok && rawSeconds > 0 {
@@ -419,10 +425,41 @@ func (c *qiniuClient) listBucketDomains(ctx context.Context, bucket string) ([]s
 	return infos, nil
 }
 
+// parseDomainMap reads the hand-configured "bucket=domain" list. Entries
+// are separated by ; or newlines, the pair separator may be = or :, and
+// invalid entries are reported instead of silently dropped.
+func parseDomainMap(raw string) (map[string]string, error) {
+	result := map[string]string{}
+	for index, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == '\n' || r == '\r' || r == ',' }) {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, domain, found := strings.Cut(part, "=")
+		if !found {
+			name, domain, found = strings.Cut(part, ":")
+		}
+		if !found {
+			return nil, fmt.Errorf("domain map entry %d must be bucket=domain: %q", index+1, part)
+		}
+		name = strings.ToLower(strings.Trim(strings.TrimSpace(name), `"'`))
+		domain = normalizeDomain(strings.Trim(strings.TrimSpace(domain), `"'`))
+		if name == "" || domain == "" {
+			return nil, fmt.Errorf("domain map entry %d must be bucket=domain with a host name: %q", index+1, part)
+		}
+		if !bucketNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("domain map entry %d names an invalid bucket: %q", index+1, part)
+		}
+		result[name] = domain
+	}
+	return result, nil
+}
+
 // resolveDomain picks the access domain for one bucket. Domains belong to
-// buckets, not connections: an explicit argument wins; the connection's
-// domain only applies to its default bucket; every other bucket uses the
-// first domain bound to it. An empty result means no domain is known.
+// buckets, not connections: an explicit argument wins, then the hand
+// configured map, then the connection's domain on its default bucket,
+// then the first domain bound to the bucket, and finally the connection's
+// domain as a global fallback for keys whose domain listing is denied.
 func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
@@ -431,6 +468,9 @@ func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string
 			return "", fmt.Errorf("domain must be a host name such as cdn.example.com")
 		}
 		return domain, nil
+	}
+	if mapped, ok := c.cfg.domainMap[bucket]; ok {
+		return mapped, nil
 	}
 	if bucket == c.cfg.bucket && c.cfg.domain != "" {
 		return c.cfg.domain, nil
@@ -443,8 +483,6 @@ func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string
 		}
 	}
 	if c.cfg.domain != "" {
-		// The connection domain is a safe last resort: it only ever
-		// overrides a failed domain lookup, never a bound domain.
 		return c.cfg.domain, nil
 	}
 	return "", nil

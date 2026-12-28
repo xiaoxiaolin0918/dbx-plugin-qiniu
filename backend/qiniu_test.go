@@ -251,6 +251,45 @@ func TestParseConnectionConfig(t *testing.T) {
 		}
 	}
 
+	mapCases := []struct {
+		raw      string
+		expected map[string]string
+		fail     string
+	}{
+		{raw: "Bucket-B=CDN.Ex.com", expected: map[string]string{"bucket-b": "cdn.ex.com"}},
+		{raw: "a= x1.com ; b : x2.com", expected: map[string]string{"a": "x1.com", "b": "x2.com"}},
+		{raw: "a=x.com\nb=y.com", expected: map[string]string{"a": "x.com", "b": "y.com"}},
+		{raw: "a=", fail: "must be bucket=domain"},
+		{raw: "nonsense", fail: "must be bucket=domain"},
+		{raw: "badbucket=x.com", fail: "invalid bucket"},
+	}
+	for _, mapCase := range mapCases {
+		values := map[string]any{"connection": map[string]any{
+			"id": "c3", "username": "ak", "password": "sk",
+			"external_config": map[string]any{"domain_map": mapCase.raw},
+		}}
+		configuration, pluginError = parseConnectionConfig(values)
+		if mapCase.fail != "" {
+			if pluginError == nil || !strings.Contains(pluginError.Message, mapCase.fail) {
+				t.Errorf("domain map %q: expected failure %q, got %v", mapCase.raw, mapCase.fail, pluginError)
+			}
+			continue
+		}
+		if pluginError != nil {
+			t.Errorf("domain map %q rejected: %s", mapCase.raw, pluginError.Message)
+			continue
+		}
+		if len(configuration.domainMap) != len(mapCase.expected) {
+			t.Errorf("domain map %q parsed as %v", mapCase.raw, configuration.domainMap)
+			continue
+		}
+		for bucket, domain := range mapCase.expected {
+			if configuration.domainMap[bucket] != domain {
+				t.Errorf("domain map %q: %s -> %q, want %q", mapCase.raw, bucket, configuration.domainMap[bucket], domain)
+			}
+		}
+	}
+
 	defaults := map[string]any{"connection": map[string]any{"id": "c2", "username": "ak", "password": "sk"}}
 	configuration, pluginError = parseConnectionConfig(defaults)
 	if pluginError != nil {

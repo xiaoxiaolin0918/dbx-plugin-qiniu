@@ -292,6 +292,23 @@ func TestUILinkAndBuckets(t *testing.T) {
 	if link["url"] != "https://other.example.com/x.txt" {
 		t.Errorf("explicit domain must win: %+v", link)
 	}
+
+	// The hand-configured map beats every automatic resolution.
+	mappedPlugin := &plugin{clients: map[string]*qiniuClient{"c1": newTestClient(t, fake, connectionConfig{
+		domain: "conn.example.com", domainMap: map[string]string{"bucket-a": "mapped.example.com", "bucket-b": "mapped-b.example.com"},
+	})}}
+	link = mustRPC(t, mappedPlugin, "qiniu/link", map[string]any{"key": "docs/a.txt"})
+	if !strings.HasPrefix(link["url"].(string), "https://mapped.example.com/docs/a.txt") {
+		t.Errorf("the domain map must win for the mapped bucket: %+v", link)
+	}
+	link = mustRPC(t, mappedPlugin, "qiniu/link", map[string]any{"bucket": "bucket-b", "key": "x.txt"})
+	if !strings.HasPrefix(link["url"].(string), "https://mapped-b.example.com/x.txt") {
+		t.Errorf("the domain map must win for another bucket: %+v", link)
+	}
+	buckets = mustRPC(t, mappedPlugin, "qiniu/buckets", map[string]any{})
+	if buckets["domainMap"].(map[string]any)["bucket-a"] != "mapped.example.com" {
+		t.Errorf("bucket list should carry the domain map: %+v", buckets["domainMap"])
+	}
 	buckets = mustRPC(t, connPlugin, "qiniu/buckets", map[string]any{})
 	list, _ = buckets["buckets"].([]any)
 	for _, entry := range list {

@@ -38,9 +38,10 @@ func (p *plugin) uiBuckets(values map[string]any) (any, *dbxpluginsdk.PluginErro
 		items = append(items, item)
 	}
 	return map[string]any{
-		"buckets":  items,
-		"readOnly": client.cfg.readOnly,
-		"domain":   client.cfg.domain,
+		"buckets":   items,
+		"readOnly":  client.cfg.readOnly,
+		"domain":    client.cfg.domain,
+		"domainMap": client.cfg.domainMap,
 	}, nil
 }
 
