@@ -5,7 +5,7 @@
   import { sortEntries } from "./lib/sorting.js";
   import { buildUploadKey, downloadEntry, runTransfer, uploadHandle } from "./lib/transfers.js";
   import { parseTarget } from "./lib/path.js";
-  import { formatDomainMap, parseDomainMapText } from "./lib/domains.js";
+  import { parseDomainMapText } from "./lib/domains.js";
 
   const bridge = () => globalThis.window?.dbxPlugin;
   let locale = $state("en");
@@ -20,10 +20,10 @@
 
   let buckets = $state([]);
   let bucket = $state("");
+  // Effective bucket→domain map from the backend: the workbench's
+  // persisted entries on top of the connection form's domain_map. It
+  // drives the chip AND every resolution server-side (MCP included).
   let domainMap = $state({});
-  // Hand-configured map maintained in the workbench itself and persisted
-  // in plugin storage; it wins over the connection-level domain_map.
-  let uiDomainMap = $state({});
   let consoleOpening = $state(false);
   let prefix = $state("");
   let entries = $state([]);
@@ -83,7 +83,7 @@
   const chipDomains = $derived.by(() => {
     const info = buckets.find((item) => item.name === bucket);
     if (!info) return null;
-    const mapped = uiDomainMap[bucket] || domainMap[bucket];
+    const mapped = domainMap[bucket];
     const list = mapped
       ? [mapped, ...((info.domains || []).filter((item) => item !== mapped))]
       : [...(info.domains || [])];
@@ -190,13 +190,24 @@
       const info = await bridge().invoke("qiniu/buckets", { connectionId }, { timeoutMs: 60000 });
       buckets = info.buckets || [];
       domainMap = info.domainMap || {};
+      // One-time migration: maps configured before 0.5.0 lived in plugin
+      // storage; push them to the backend so MCP/AI tools inherit them.
+      if (Object.keys(domainMap).length === 0 && bridge()?.capabilities?.storage) {
+        try {
+          const legacy = (await bridge().storage.get("domainMap")) || {};
+          if (Object.keys(legacy).length > 0) {
+            const result = await bridge().invoke("qiniu/domain-map/set", { connectionId, map: legacy }, { timeoutMs: 60000 });
+            domainMap = result.domainMap || legacy;
+          }
+        } catch {
+          /* keep the backend map; the dialog can re-save */
+        }
+      }
       readOnly = Boolean(info.readOnly);
       domain = info.domain || "";
       let restored = {};
       if (bridge()?.capabilities?.storage) {
         restored = (await bridge().storage.get("lastLocation")) || {};
-        // Round-trip through the text format to drop junk entries.
-        uiDomainMap = parseDomainMapText(formatDomainMap((await bridge().storage.get("domainMap")) || {}));
       }
       bucket = restored.bucket && buckets.some((item) => item.name === restored.bucket) ? restored.bucket : buckets[0]?.name || "";
       prefix = restored.bucket === bucket && typeof restored.prefix === "string" ? restored.prefix : "";
@@ -398,7 +409,7 @@
     try {
       const result = await bridge().invoke(
         "filesystem/read",
-        { connectionId, uri: entry.uri, maxBytes: 512 * 1024, domain: uiDomainMap[bucket] || "" },
+        { connectionId, uri: entry.uri, maxBytes: 512 * 1024, domain: domainMap[bucket] || "" },
         { timeoutMs: 60000 }
       );
       if (token !== previewToken) return;
@@ -507,7 +518,7 @@
       return;
     }
     const record = addTransfer("download", selected.name, selected.size || 0);
-    const entry = { bucket, key: entryKey(selected), domain: uiDomainMap[bucket] || "" };
+    const entry = { bucket, key: entryKey(selected), domain: domainMap[bucket] || "" };
     await runTransfer(record, async (signal) => {
       await downloadEntry(entry, {
         invoke: (method, params, options) => bridge().invoke(method, { connectionId, ...params }, options),
@@ -616,7 +627,7 @@
     try {
       const result = await bridge().invoke(
         "qiniu/link",
-        { connectionId, bucket, key: entryKey(selected), expires_secs: 3600, domain: uiDomainMap[bucket] || "" },
+        { connectionId, bucket, key: entryKey(selected), expires_secs: 3600, domain: domainMap[bucket] || "" },
         { timeoutMs: 60000 }
       );
       // The dialog may have been closed (Esc / backdrop) while loading.
@@ -662,32 +673,36 @@
 
   // The editor is a per-bucket form: one row per known bucket (plus rows
   // for stored entries pointing at unknown buckets, names editable), so
-  // bucket names can't be mistyped. Saving folds the rows back through
-  // the same parser the connection field uses and stores the workbench
-  // copy in plugin storage; blank domains fall back to auto resolution.
+  // bucket names can't be mistyped. The prefill is the effective map the
+  // backend reports; blank domains fall back to auto resolution.
   function openDomainSettings() {
-    const merged = { ...domainMap, ...uiDomainMap };
     const known = new Set(buckets.map((item) => item.name));
-    const rows = buckets.map((item) => ({ name: item.name, value: merged[item.name] || "", fixed: true }));
-    for (const [name, value] of Object.entries(merged)) {
+    const rows = buckets.map((item) => ({ name: item.name, value: domainMap[item.name] || "", fixed: true }));
+    for (const [name, value] of Object.entries(domainMap)) {
       if (!known.has(name)) rows.push({ name, value, fixed: false });
     }
     dialog = { kind: "domains", rows };
   }
 
+  // Saving goes through the backend so the map persists plugin-side and
+  // applies to MCP/AI tools too — not just the workbench's own calls.
   async function confirmDomainSettings() {
     const map = parseDomainMapText(dialog.rows.map((row) => `${row.name}=${row.value}`).join("\n"));
     dialog = null;
-    if (bridge()?.capabilities?.storage) {
-      try {
-        await bridge().storage.set("domainMap", map);
-      } catch (cause) {
-        showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
-        return;
-      }
+    busy = true;
+    try {
+      const result = await bridge().invoke(
+        "qiniu/domain-map/set",
+        { connectionId, map },
+        { timeoutMs: 60000 }
+      );
+      domainMap = result.domainMap || map;
+      showToast(t("domainSaved"));
+    } catch (cause) {
+      showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    } finally {
+      busy = false;
     }
-    uiDomainMap = map;
-    showToast(t("domainSaved"));
   }
 
   async function copyLink() {

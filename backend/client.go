@@ -82,6 +82,9 @@ type qiniuClient struct {
 
 	foldersMu    sync.Mutex
 	foldersByDir map[string]folderCache
+
+	workbenchMu    sync.RWMutex
+	workbenchMap   map[string]string // hand-configured in the workbench, persisted plugin-side
 }
 
 // folderCache holds one completed folder walk for a directory level.
@@ -205,7 +208,7 @@ func newQiniuClient(configuration connectionConfig) *qiniuClient {
 		ResponseHeaderTimeout: configuration.timeout,
 		MaxIdleConnsPerHost:   4,
 	}}
-	return &qiniuClient{
+	client := &qiniuClient{
 		cfg:             configuration,
 		mac:             mac,
 		storageCfg:      storageCfg,
@@ -218,6 +221,8 @@ func newQiniuClient(configuration connectionConfig) *qiniuClient {
 		domainsByBucket: map[string][]storage.DomainInfo{},
 		foldersByDir:    map[string]folderCache{},
 	}
+	client.withWorkbenchMap(workbenchMapFor(configuration.id))
+	return client
 }
 
 // runWithContext runs a context-free SDK call so the tool call still returns
@@ -553,6 +558,11 @@ func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string
 			return "", fmt.Errorf("domain must be a host name such as cdn.example.com")
 		}
 		return domain, nil
+	}
+	// The workbench's hand-configured map wins over everything automatic:
+	// it is persisted plugin-side so MCP/AI tools resolve identically.
+	if mapped, ok := c.workbenchDomain(bucket); ok && mapped != "" {
+		return mapped, nil
 	}
 	if mapped, ok := c.cfg.domainMap[bucket]; ok {
 		return mapped, nil

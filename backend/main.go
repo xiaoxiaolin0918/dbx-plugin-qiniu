@@ -14,7 +14,7 @@ import (
 
 const (
 	pluginID               = "io.github.xiaoxiaolin.qiniu"
-	pluginVersion          = "0.4.9"
+	pluginVersion          = "0.5.0"
 	connectionProviderID   = pluginID + ".connection"
 	connectionDatabaseType = "qiniu"
 )
@@ -66,6 +66,8 @@ func (p *plugin) Handle(
 		return p.uiBuckets(values)
 	case "qiniu/list":
 		return p.uiList(values)
+	case "qiniu/domain-map/set":
+		return p.uiSetDomainMap(values)
 	case "qiniu/link":
 		return p.uiLink(values)
 	case "qiniu/upload/open":

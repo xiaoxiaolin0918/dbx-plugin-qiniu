@@ -794,3 +794,41 @@ func TestResolveDomainMapIsAuthoritative(t *testing.T) {
 		t.Fatalf("connection domain must not serve other buckets: %q %v", got, err)
 	}
 }
+
+// The workbench's domain map persists plugin-side and wins over the
+// connection form — including after a reconnect, so MCP/AI tools resolve
+// identically to the workbench.
+func TestWorkbenchDomainMapPersists(t *testing.T) {
+	t.Setenv("DBX_PLUGIN_DATA_DIR", t.TempDir())
+	fake := newFakeQiniu(t)
+	client := newTestClient(t, fake, connectionConfig{id: "c1", domain: "conn.example.com", domainMap: map[string]string{"bucket-a": "conn-map.example.com"}})
+	p := &plugin{clients: map[string]*qiniuClient{"c1": client}}
+
+	result, pluginError := p.uiSetDomainMap(map[string]any{
+		"connectionId": "c1",
+		"map":          map[string]any{"bucket-a": "mapped.example.com", "bucket-b": "  "},
+	})
+	if pluginError != nil {
+		t.Fatalf("domain-map/set: %s", pluginError.Message)
+	}
+	if saved := result.(map[string]any)["domainMap"].(map[string]string); len(saved) != 1 || saved["bucket-a"] != "mapped.example.com" {
+		t.Fatalf("blank entries must be dropped: %+v", saved)
+	}
+	if got, err := client.resolveDomain(context.Background(), "bucket-a", ""); err != nil || got != "mapped.example.com" {
+		t.Fatalf("workbench map must win on the live client: %q %v", got, err)
+	}
+
+	// A reconnect (fresh client, same connection id) reloads the file.
+	reconnected := newTestClient(t, fake, connectionConfig{id: "c1", domain: "conn.example.com", domainMap: map[string]string{"bucket-a": "conn-map.example.com"}})
+	if got, err := reconnected.resolveDomain(context.Background(), "bucket-a", ""); err != nil || got != "mapped.example.com" {
+		t.Fatalf("persisted map must survive reconnects: %q %v", got, err)
+	}
+	buckets, pluginError := p.uiBuckets(map[string]any{"connectionId": "c1"})
+	if pluginError != nil {
+		t.Fatalf("buckets: %s", pluginError.Message)
+	}
+	merged := buckets.(map[string]any)["domainMap"].(map[string]string)
+	if merged["bucket-a"] != "mapped.example.com" {
+		t.Fatalf("bucket list must report the merged map: %+v", merged)
+	}
+}

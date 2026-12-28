@@ -107,11 +107,20 @@ func (p *plugin) uiBuckets(values map[string]any) (any, *dbxpluginsdk.PluginErro
 		}
 		items = append(items, item)
 	}
+	// The effective map: the workbench's persisted entries on top of the
+	// connection form's domain_map — the same merge resolveDomain uses.
+	merged := make(map[string]string, len(client.cfg.domainMap)+len(client.workbenchMap))
+	for bucket, domain := range client.cfg.domainMap {
+		merged[bucket] = domain
+	}
+	for bucket, domain := range client.snapshotWorkbenchMap() {
+		merged[bucket] = domain
+	}
 	return map[string]any{
 		"buckets":   items,
 		"readOnly":  client.cfg.readOnly,
 		"domain":    client.cfg.domain,
-		"domainMap": client.cfg.domainMap,
+		"domainMap": merged,
 	}, nil
 }
 
