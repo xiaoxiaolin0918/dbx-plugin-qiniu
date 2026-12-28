@@ -67,7 +67,11 @@
     { test: /\.(json|ya?ml|xml|html?|css|js|mjs|ts|jsx|tsx|go|py|java|rs|sh|sql|md|txt|log|csv|ini|conf)$/i, icon: "code", color: "#0ea5e9" },
   ];
 
-  const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
+  const breadcrumbSegments = $derived.by(() => {
+    if (prefix === "/") return ["/"]; // the slash-named pseudo folder
+    if (prefix === "") return [];
+    return prefix.replace(/\/+$/, "").split("/");
+  });
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
   const filteredEntries = $derived.by(() => {
     const needle = filter.trim().toLowerCase();
@@ -358,6 +362,7 @@
   }
 
   function jumpTo(index) {
+    if (prefix === "/") return; // the pseudo folder is the current level
     const segments = breadcrumbSegments.slice(0, index + 1);
     prefix = segments.length ? `${segments.join("/")}/` : "";
     rememberLocation();

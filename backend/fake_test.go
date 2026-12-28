@@ -188,7 +188,16 @@ func (f *fakeQiniu) handle(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/getbucketquota"):
 		writeJSON(http.StatusOK, map[string]any{"size": 1073741824, "count": 100})
 	case strings.Contains(path, "domain"):
-		writeJSON(http.StatusOK, []map[string]any{{"domain": "cdn.example.com", "tbl": "bucket-a"}, {"domain": "cdn2.example.com", "tbl": "bucket-a"}})
+		// Like the real API, buckets carry their own bound-domain lists;
+		// unknown buckets get rejected so callers fall through.
+		switch parameters.Get("bucket") {
+		case "bucket-a":
+			writeJSON(http.StatusOK, []map[string]any{{"domain": "cdn.example.com", "tbl": "bucket-a"}, {"domain": "cdn2.example.com", "tbl": "bucket-a"}})
+		case "bucket-b":
+			writeJSON(http.StatusOK, []map[string]any{{"domain": "bound-b.example.com", "tbl": "bucket-b"}})
+		default:
+			writeJSON(http.StatusBadRequest, map[string]any{"error": "invalid args", "error_code": "InvalidArguments"})
+		}
 	case path == "/v4/query" || path == "/v2/query":
 		writeJSON(http.StatusOK, map[string]any{"hosts": []map[string]any{{"region": "z0", "up": map[string]any{"domains": []string{"up.qiniup.com"}}, "io": map[string]any{"domains": []string{"iovip.qiniuio.com"}}, "rs": map[string]any{"domains": []string{"rs-z0.qiniuapi.com"}}, "rsf": map[string]any{"domains": []string{"rsf-z0.qiniuapi.com"}}}}, "ttl": 86400})
 	case path == "/list":

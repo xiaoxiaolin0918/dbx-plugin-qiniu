@@ -86,7 +86,12 @@ func (l fsLocation) name() string {
 		return trimmed[index+1:]
 	}
 	if trimmed == "" {
-		return l.bucket
+		if l.key == "" {
+			return l.bucket
+		}
+		// The slash-named pseudo folder ("//" or "docs//"): keys that
+		// start right at the delimiter.
+		return "/"
 	}
 	return trimmed
 }
@@ -242,16 +247,24 @@ func listLevel(ctx context.Context, client *qiniuClient, bucket, prefix, cursor 
 	entries := make([]fsEntry, 0, limit)
 	seen := map[string]bool{}
 	base := fsLocation{bucket: bucket, key: prefix}
-	addDirectory := func(name string) {
+	addDirectory := func(name, key string) {
 		seen[name] = true
-		entries = append(entries, directoryEntry(base.child(name+"/")))
+		entries = append(entries, directoryEntry(fsLocation{bucket: bucket, key: key}))
 	}
 	for _, folder := range result.CommonPrefixes {
 		name := strings.TrimSuffix(strings.TrimPrefix(folder, prefix), "/")
-		if name == "" || seen[name] {
+		if name == "" {
+			// Keys that start right at the delimiter ("/x" at a root,
+			// "docs//y" under docs/) collapse into a slash-named pseudo
+			// folder; surface it so those objects stay manageable.
+			if !seen["/"] {
+				addDirectory("/", folder)
+			}
 			continue
 		}
-		addDirectory(name)
+		if !seen[name] {
+			addDirectory(name, prefix+name+"/")
+		}
 	}
 	for _, item := range result.Items {
 		if item.Key == prefix {
@@ -265,11 +278,18 @@ func listLevel(ctx context.Context, client *qiniuClient, bucket, prefix, cursor 
 			name, directory = name[:index], true
 		}
 		name = strings.TrimSuffix(name, "/")
-		if name == "" || seen[name] {
+		if name == "" {
+			// The slash-named pseudo folder again: the item's key starts
+			// with the delimiter ("/x" or the "/" marker itself).
+			if !seen["/"] {
+				addDirectory("/", prefix+"/")
+			}
 			continue
 		}
 		if directory {
-			addDirectory(name)
+			if !seen[name] {
+				addDirectory(name, prefix+name+"/")
+			}
 			continue
 		}
 		seen[name] = true

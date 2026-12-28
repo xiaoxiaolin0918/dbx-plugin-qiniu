@@ -285,7 +285,7 @@ func TestUILinkAndBuckets(t *testing.T) {
 		t.Errorf("default bucket must use the connection domain: %+v", link)
 	}
 	link = mustRPC(t, connPlugin, "qiniu/link", map[string]any{"bucket": "bucket-b", "key": "x.txt"})
-	if link["url"] != "https://cdn.example.com/x.txt" {
+	if link["url"] != "https://bound-b.example.com/x.txt" {
 		t.Errorf("other buckets must use their bound domain, got %+v", link)
 	}
 	link = mustRPC(t, connPlugin, "qiniu/link", map[string]any{"bucket": "bucket-b", "key": "x.txt", "domain": "other.example.com"})

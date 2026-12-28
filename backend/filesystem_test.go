@@ -563,3 +563,64 @@ func TestUIListNestedFolderStubsDoNotDuplicate(t *testing.T) {
 		t.Fatalf("page files must be untouched: %+v", rows)
 	}
 }
+
+// Keys that start with the delimiter (uploads that doubled the slash)
+// collapse into a slash-named pseudo folder; the listing must surface it,
+// the level must be enterable, and MCP keys must stay exact.
+func TestLeadingSlashKeys(t *testing.T) {
+	fake, client := newFilesystemClient(t)
+	fake.put("bucket-a", "/zhiyi-iipmes/pic.jpg", "x", "image/jpeg")
+	fake.put("bucket-a", "/top.jpg", "x", "image/jpeg")
+	fake.put("bucket-a", "docs/a.txt", "hello world", "text/plain")
+
+	result, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("root listing: %s", pluginError.Message)
+	}
+	slash := 0
+	var slashRow fsRow
+	for _, row := range fsRows(t, result) {
+		if row.kind == "directory" && row.name == "/" {
+			slash++
+			slashRow = row
+		}
+	}
+	if slash != 1 || slashRow.uri != "qiniu://bucket-a//" {
+		t.Fatalf("pseudo folder rows: %d %+v", slash, slashRow)
+	}
+
+	level, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "/", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("pseudo level: %s", pluginError.Message)
+	}
+	rows := fsRows(t, level)
+	// "/zhiyi-iipmes/pic.jpg" nests under a folder inside the pseudo
+	// level; "/top.jpg" sits directly at the top.
+	if len(rows) != 2 ||
+		rows[0] != (fsRow{name: "zhiyi-iipmes", uri: "qiniu://bucket-a//zhiyi-iipmes/", kind: "directory"}) ||
+		rows[1] != (fsRow{name: "top.jpg", uri: "qiniu://bucket-a//top.jpg", kind: "file"}) {
+		t.Fatalf("pseudo level page: %+v", rows)
+	}
+
+	// The host filesystem protocol shows the same folder.
+	protocol, pluginError := fsCall(t, client, "filesystem/list", map[string]any{"uri": "qiniu://bucket-a/", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("protocol listing: %s", pluginError.Message)
+	}
+	slash = 0
+	for _, row := range fsRows(t, protocol) {
+		if row.kind == "directory" && row.name == "/" {
+			slash++
+		}
+	}
+	if slash != 1 {
+		t.Fatalf("protocol pseudo folder: %d", slash)
+	}
+
+	// MCP stat addresses leading-slash keys exactly.
+	text, failed := callTool(t, client, "stat_objects", map[string]any{"bucket": "bucket-a", "keys": []any{"/zhiyi-iipmes/pic.jpg"}})
+	mustSucceed(t, "stat leading slash", text, failed)
+	if !strings.Contains(text, "pic.jpg") || strings.Contains(text, "612") {
+		t.Errorf("leading-slash key must be addressable: %s", text)
+	}
+}

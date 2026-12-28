@@ -27,9 +27,18 @@ func (p *plugin) uiList(values map[string]any) (any, *dbxpluginsdk.PluginError) 
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	prefix := strings.TrimLeft(stringValue(values["prefix"]), "/")
-	if prefix != "" && !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
+	prefix := stringValue(values["prefix"])
+	if strings.Trim(prefix, "/") == "" {
+		// "/" addresses the slash-named pseudo folder that groups keys
+		// starting with the delimiter; anything else slash-only is noise.
+		if prefix != "" {
+			prefix = "/"
+		}
+	} else {
+		prefix = strings.TrimLeft(prefix, "/")
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
 	}
 	limit := intValueOr(values["limit"], 200)
 	if limit < 1 {

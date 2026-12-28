@@ -295,10 +295,11 @@ func (c *qiniuClient) validateBucket(arg string) (string, error) {
 	return bucket, nil
 }
 
-// normalizeKey trims whitespace and leading slashes and checks Qiniu's limits.
+// normalizeKey trims whitespace and checks Qiniu's limits. Leading slashes
+// are preserved on purpose: some uploads double the slash and store keys
+// like "/zhiyi-iipmes/x.jpg" — those objects must stay addressable.
 func normalizeKey(raw string) (string, error) {
 	key := strings.TrimSpace(raw)
-	key = strings.TrimLeft(key, "/")
 	if key == "" {
 		return "", errors.New("key is required")
 	}
@@ -565,6 +566,13 @@ func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string
 				return info.Domain, nil
 			}
 		}
+	}
+	// A hand-configured domain map is the user's statement about which
+	// domains are correct. When a bucket is missing from it, stop there
+	// instead of quietly reusing the default domain — that domain serves
+	// another bucket and produces misleading 404s on every access.
+	if len(c.cfg.domainMap) > 0 {
+		return "", nil
 	}
 	if c.cfg.domain != "" {
 		return c.cfg.domain, nil

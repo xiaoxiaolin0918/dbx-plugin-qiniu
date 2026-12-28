@@ -301,11 +301,13 @@ func TestParseConnectionConfig(t *testing.T) {
 }
 
 func TestNormalizeKey(t *testing.T) {
-	if key, err := normalizeKey("  /docs/a.txt "); err != nil || key != "docs/a.txt" {
+	// Leading slashes are preserved: those keys really exist in some
+	// buckets and must stay addressable.
+	if key, err := normalizeKey("  /docs/a.txt "); err != nil || key != "/docs/a.txt" {
 		t.Fatalf("normalizeKey: %q %v", key, err)
 	}
-	if _, err := normalizeKey("/"); err == nil {
-		t.Fatal("empty key accepted")
+	if key, err := normalizeKey("/"); err != nil || key != "/" {
+		t.Fatalf("normalizeKey bare slash: %q %v", key, err)
 	}
 	if _, err := normalizeKey("bad\x01key"); err == nil {
 		t.Fatal("control character accepted")
@@ -763,5 +765,31 @@ func TestListObjectsWithDirectories(t *testing.T) {
 	}
 	if !strings.Contains(text, "0 objects, 1 directories") {
 		t.Errorf("header should count objects and directories:\n%s", text)
+	}
+}
+
+// A hand-configured domain map is authoritative: buckets missing from it
+// must not silently reuse the connection domain — that domain serves
+// another bucket and yields misleading 404s (seen live: iipcloud-zhiyi's
+// CDN answering for iipcloud-zhiyi-test objects).
+func TestResolveDomainMapIsAuthoritative(t *testing.T) {
+	fake := newFakeQiniu(t)
+	client := newTestClient(t, fake, connectionConfig{domain: "fallback.example.com"})
+	client.cfg.domainMap = map[string]string{"bucket-a": "cdn.example.com"}
+
+	if got, err := client.resolveDomain(context.Background(), "bucket-a", ""); err != nil || got != "cdn.example.com" {
+		t.Fatalf("mapped bucket: %q %v", got, err)
+	}
+	// bucket-zz has no map entry and no bound domains (the fake rejects
+	// the lookup), so resolution must stop instead of reusing the
+	// connection domain.
+	if got, err := client.resolveDomain(context.Background(), "bucket-zz", ""); err != nil || got != "" {
+		t.Fatalf("unmapped bucket must not fall back to the connection domain: %q %v", got, err)
+	}
+
+	// Without a map the fallback still applies.
+	plain := newTestClient(t, fake, connectionConfig{domain: "fallback.example.com"})
+	if got, err := plain.resolveDomain(context.Background(), "bucket-zz", ""); err != nil || got != "fallback.example.com" {
+		t.Fatalf("no-map fallback: %q %v", got, err)
 	}
 }

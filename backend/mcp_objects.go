@@ -36,6 +36,17 @@ func argKey(args map[string]any, name, label string) (string, error) {
 	return key, nil
 }
 
+// newObjectKey is argKey for uploads: new objects get their leading
+// slashes stripped so a sloppy AI call cannot recreate the doubled-slash
+// keys this plugin otherwise manages.
+func newObjectKey(args map[string]any, name, label string) (string, error) {
+	key, err := argKey(args, name, label)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimLeft(key, "/"), nil
+}
+
 func argKeys(args map[string]any, name string) ([]string, error) {
 	keys, pluginError := stringListParam(args, name, maxBatchKeys, maxKeyBytes, name)
 	if pluginError != nil {
@@ -475,7 +486,7 @@ func mcpUploadObject(ctx context.Context, client *qiniuClient, args map[string]a
 	if err != nil {
 		return mcpErrorResult(err.Error())
 	}
-	key, err := argKey(args, "key", "key")
+	key, err := newObjectKey(args, "key", "key")
 	if err != nil {
 		return mcpErrorResult(err.Error())
 	}
