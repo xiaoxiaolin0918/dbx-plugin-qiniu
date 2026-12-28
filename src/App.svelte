@@ -286,9 +286,19 @@
       }
       cursor = result.nextCursor || "";
       if (pendingSelect) {
-        const entry = entries.find((item) => item.kind === "file" && item.name === pendingSelect);
+        const wanted = pendingSelect;
         pendingSelect = "";
-        if (entry) select(entry);
+        const entry = entries.find((item) => item.kind === "file" && item.name === wanted);
+        if (entry) {
+          select(entry);
+        } else {
+          // A slash-less go-to target names a file, but when only a
+          // folder of that name exists, go into the folder instead of
+          // dead-ending on a missing file. The merged folder stubs make
+          // this work even when the folder sorts beyond the page.
+          const folder = entries.find((item) => item.kind === "directory" && item.name === wanted);
+          if (folder) enter(folder);
+        }
       }
     } catch (cause) {
       if (token !== loadToken) return;
