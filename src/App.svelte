@@ -141,8 +141,10 @@
   }
 
   // Dialog action: focus the field on open, selecting its content so the
-  // first keystroke replaces it (caret at the end for textareas).
-  function autofocus(node) {
+  // first keystroke replaces it (caret at the end for textareas). Pass
+  // `false` to leave a field alone (e.g. all but the first form row).
+  function autofocus(node, enabled = true) {
+    if (enabled === false) return;
     requestAnimationFrame(() => {
       node.focus();
       if (node.tagName === "TEXTAREA") {
@@ -637,15 +639,23 @@
 
   // ---- domain map settings ----
 
-  // The editor shows the effective map: workbench entries on top of the
-  // connection-level domain_map, so both are visible and editable in one
-  // place. Saving stores the workbench copy in plugin storage.
+  // The editor is a per-bucket form: one row per known bucket (plus rows
+  // for stored entries pointing at unknown buckets, names editable), so
+  // bucket names can't be mistyped. Saving folds the rows back through
+  // the same parser the connection field uses and stores the workbench
+  // copy in plugin storage; blank domains fall back to auto resolution.
   function openDomainSettings() {
-    dialog = { kind: "domains", value: formatDomainMap({ ...domainMap, ...uiDomainMap }) };
+    const merged = { ...domainMap, ...uiDomainMap };
+    const known = new Set(buckets.map((item) => item.name));
+    const rows = buckets.map((item) => ({ name: item.name, value: merged[item.name] || "", fixed: true }));
+    for (const [name, value] of Object.entries(merged)) {
+      if (!known.has(name)) rows.push({ name, value, fixed: false });
+    }
+    dialog = { kind: "domains", rows };
   }
 
   async function confirmDomainSettings() {
-    const map = parseDomainMapText(dialog.value);
+    const map = parseDomainMapText(dialog.rows.map((row) => `${row.name}=${row.value}`).join("\n"));
     dialog = null;
     if (bridge()?.capabilities?.storage) {
       try {
@@ -1004,7 +1014,19 @@
     <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal wide">
         <h3>{t("domainSettings")}</h3>
-        <textarea class="field mono domain-map" bind:value={dialog.value} rows={7} spellcheck="false" placeholder={t("domainMapPlaceholder")} use:autofocus></textarea>
+        <div class="domain-rows">
+          {#each dialog.rows as row, index}
+            <label class="domain-row">
+              {#if row.fixed}
+                <span class="domain-bucket mono" title={row.name}>{row.name}</span>
+              {:else}
+                <input class="field mono domain-bucket-input" bind:value={row.name} spellcheck="false" placeholder={t("domainBucketPlaceholder")} />
+              {/if}
+              <span class="domain-eq">=</span>
+              <input class="field mono" bind:value={row.value} spellcheck="false" placeholder={t("domainAuto")} use:autofocus={index === 0} onkeydown={(event) => event.key === "Enter" && void confirmDomainSettings()} />
+            </label>
+          {/each}
+        </div>
         <p class="muted small">{t("domainMapHint")}</p>
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
@@ -1210,6 +1232,14 @@
     box-sizing: border-box;
   }
   .field.mono { font-family: var(--font-mono, Consolas, monospace); font-size: 11px; }
-  .field.domain-map { resize: vertical; line-height: 1.6; }
+  .domain-rows { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow: auto; }
+  .domain-row { display: flex; align-items: center; gap: 6px; }
+  .domain-bucket {
+    flex: 0 0 auto; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-weight: 600;
+  }
+  .domain-bucket-input { width: 170px; flex: 0 0 auto; }
+  .domain-eq { color: var(--color-muted-foreground, #777); }
+  .domain-row .field { flex: 1; width: auto; }
   .link-row { display: flex; gap: 8px; }
 </style>
