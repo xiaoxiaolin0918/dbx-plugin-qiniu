@@ -787,9 +787,10 @@ func TestResolveDomainMapIsAuthoritative(t *testing.T) {
 		t.Fatalf("unmapped bucket must not fall back to the connection domain: %q %v", got, err)
 	}
 
-	// Without a map the fallback still applies.
+	// The connection domain never applies to other buckets, map or not —
+	// callers fall back to origin download or a clear error instead.
 	plain := newTestClient(t, fake, connectionConfig{domain: "fallback.example.com"})
-	if got, err := plain.resolveDomain(context.Background(), "bucket-zz", ""); err != nil || got != "fallback.example.com" {
-		t.Fatalf("no-map fallback: %q %v", got, err)
+	if got, err := plain.resolveDomain(context.Background(), "bucket-zz", ""); err != nil || got != "" {
+		t.Fatalf("connection domain must not serve other buckets: %q %v", got, err)
 	}
 }

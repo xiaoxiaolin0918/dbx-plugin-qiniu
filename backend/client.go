@@ -567,16 +567,11 @@ func (c *qiniuClient) resolveDomain(ctx context.Context, bucket, explicit string
 			}
 		}
 	}
-	// A hand-configured domain map is the user's statement about which
-	// domains are correct. When a bucket is missing from it, stop there
-	// instead of quietly reusing the default domain — that domain serves
-	// another bucket and produces misleading 404s on every access.
-	if len(c.cfg.domainMap) > 0 {
-		return "", nil
-	}
-	if c.cfg.domain != "" {
-		return c.cfg.domain, nil
-	}
+	// No last-resort fallback to the connection domain for other buckets:
+	// that domain serves the connection's own bucket and produces
+	// misleading 404s on every access (seen live: iipcloud-zhiyi's CDN
+	// answering for iipcloud-zhiyi-test objects). Callers handle "" as
+	// origin download or a clear "no bound domain" error instead.
 	return "", nil
 }
 
