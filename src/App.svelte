@@ -5,6 +5,7 @@
   import { sortEntries } from "./lib/sorting.js";
   import { buildUploadKey, downloadEntry, runTransfer, uploadHandle } from "./lib/transfers.js";
   import { parseTarget } from "./lib/path.js";
+  import { formatDomainMap, parseDomainMapText } from "./lib/domains.js";
 
   const bridge = () => globalThis.window?.dbxPlugin;
   let locale = $state("en");
@@ -20,6 +21,10 @@
   let buckets = $state([]);
   let bucket = $state("");
   let domainMap = $state({});
+  // Hand-configured map maintained in the workbench itself and persisted
+  // in plugin storage; it wins over the connection-level domain_map.
+  let uiDomainMap = $state({});
+  let consoleOpening = $state(false);
   let prefix = $state("");
   let entries = $state([]);
   let cursor = $state("");
@@ -65,7 +70,7 @@
   const chipDomains = $derived.by(() => {
     const info = buckets.find((item) => item.name === bucket);
     if (!info) return null;
-    const mapped = domainMap[bucket];
+    const mapped = uiDomainMap[bucket] || domainMap[bucket];
     const list = mapped
       ? [mapped, ...((info.domains || []).filter((item) => item !== mapped))]
       : [...(info.domains || [])];
@@ -115,6 +120,8 @@
       let restored = {};
       if (bridge()?.capabilities?.storage) {
         restored = (await bridge().storage.get("lastLocation")) || {};
+        // Round-trip through the text format to drop junk entries.
+        uiDomainMap = parseDomainMapText(formatDomainMap((await bridge().storage.get("domainMap")) || {}));
       }
       bucket = restored.bucket && buckets.some((item) => item.name === restored.bucket) ? restored.bucket : buckets[0]?.name || "";
       prefix = restored.bucket === bucket && typeof restored.prefix === "string" ? restored.prefix : "";
@@ -296,7 +303,7 @@
     try {
       const result = await bridge().invoke(
         "filesystem/read",
-        { connectionId, uri: entry.uri, maxBytes: 512 * 1024 },
+        { connectionId, uri: entry.uri, maxBytes: 512 * 1024, domain: uiDomainMap[bucket] || "" },
         { timeoutMs: 60000 }
       );
       if (token !== previewToken) return;
@@ -401,7 +408,7 @@
       return;
     }
     const record = addTransfer("download", selected.name, selected.size || 0);
-    const entry = { bucket, key: entryKey(selected) };
+    const entry = { bucket, key: entryKey(selected), domain: uiDomainMap[bucket] || "" };
     await runTransfer(record, async (signal) => {
       await downloadEntry(entry, {
         invoke: (method, params, options) => bridge().invoke(method, { connectionId, ...params }, options),
@@ -509,7 +516,7 @@
     try {
       const result = await bridge().invoke(
         "qiniu/link",
-        { connectionId, bucket, key: entryKey(selected), expires_secs: 3600 },
+        { connectionId, bucket, key: entryKey(selected), expires_secs: 3600, domain: uiDomainMap[bucket] || "" },
         { timeoutMs: 60000 }
       );
       dialog = { kind: "link", loading: false, url: result.url, private: result.private, expiresAt: result.expiresAt };
@@ -530,8 +537,11 @@
 
   // One-click jump to the Qiniu web console. The bucket view is the
   // natural target when one is selected; the host shows a consent
-  // dialog and opens the system browser.
+  // dialog and opens the system browser. Re-entrant clicks are gated so
+  // a double-fire cannot open the URL twice.
   async function openQiniuConsole() {
+    if (consoleOpening) return;
+    consoleOpening = true;
     const target = bucket
       ? `https://portal.qiniu.com/kodo/bucket/resource-v2?bucketName=${encodeURIComponent(bucket)}`
       : "https://portal.qiniu.com/kodo/bucket";
@@ -540,7 +550,33 @@
       if (!result?.opened) showToast(t("consoleBlocked"));
     } catch (cause) {
       showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+    } finally {
+      setTimeout(() => (consoleOpening = false), 1200);
     }
+  }
+
+  // ---- domain map settings ----
+
+  // The editor shows the effective map: workbench entries on top of the
+  // connection-level domain_map, so both are visible and editable in one
+  // place. Saving stores the workbench copy in plugin storage.
+  function openDomainSettings() {
+    dialog = { kind: "domains", value: formatDomainMap({ ...domainMap, ...uiDomainMap }) };
+  }
+
+  async function confirmDomainSettings() {
+    const map = parseDomainMapText(dialog.value);
+    dialog = null;
+    if (bridge()?.capabilities?.storage) {
+      try {
+        await bridge().storage.set("domainMap", map);
+      } catch (cause) {
+        showToast(`${t("errorPrefix")}: ${String(cause?.message || cause)}`);
+        return;
+      }
+    }
+    uiDomainMap = map;
+    showToast(t("domainSaved"));
   }
 
   async function copyLink() {
@@ -626,8 +662,9 @@
       <button class="btn" type="button" disabled={!canTransferFiles || readOnly} title={readOnly ? t("readOnlyHint") : ""} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
       <button class="btn" type="button" onclick={() => void askMkdir()} disabled={readOnly}>{t("newFolder")}</button>
       <button class="btn" type="button" onclick={() => (dialog = { kind: "goto", value: "" })}>{t("goto")}</button>
+      <button class="btn" type="button" title={t("domainSettingsTip")} onclick={() => void openDomainSettings()}>🌐 {t("domainSettings")}</button>
       {#if bridge()?.capabilities?.openUrl}
-        <button class="btn" type="button" title={t("consoleTip")} onclick={() => void openQiniuConsole()}>↗ {t("console")}</button>
+        <button class="btn" type="button" disabled={consoleOpening} title={t("consoleTip")} onclick={() => void openQiniuConsole()}>↗ {t("console")}</button>
       {/if}
       <button class="btn icon" type="button" disabled={prefix === "" || loading} title={t("parentDirectory")} onclick={goUp}>↑</button>
       <button class="btn icon" type="button" disabled={loading} title={t("refresh")} onclick={() => void load("reset")}>⟳</button>
@@ -863,6 +900,18 @@
         {/if}
       </div>
     </div>
+  {:else if dialog?.kind === "domains"}
+    <div class="modal-backdrop">
+      <div class="modal wide">
+        <h3>{t("domainSettings")}</h3>
+        <textarea class="field mono domain-map" bind:value={dialog.value} rows={7} spellcheck="false" placeholder={t("domainMapPlaceholder")}></textarea>
+        <p class="muted small">{t("domainMapHint")}</p>
+        <div class="modal-actions">
+          <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
+          <button class="btn" type="button" onclick={() => void confirmDomainSettings()}>{t("save")}</button>
+        </div>
+      </div>
+    </div>
   {/if}
 </div>
 
@@ -1053,5 +1102,6 @@
     box-sizing: border-box;
   }
   .field.mono { font-family: var(--font-mono, Consolas, monospace); font-size: 11px; }
+  .field.domain-map { resize: vertical; line-height: 1.6; }
   .link-row { display: flex; gap: 8px; }
 </style>

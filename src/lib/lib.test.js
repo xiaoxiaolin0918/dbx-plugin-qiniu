@@ -5,6 +5,7 @@ import { formatSize, formatTime, percent, safeDecode } from "./format.js";
 import { base64ToBytes, buildUploadKey, runTransfer, uploadHandle } from "./transfers.js";
 import { sortEntries } from "./sorting.js";
 import { parseTarget } from "./path.js";
+import { formatDomainMap, parseDomainMapText } from "./domains.js";
 
 test("strings fall back to english and format placeholders", () => {
   assert.equal(stringsFor("zh-CN").title, "七牛云 Kodo");
@@ -192,4 +193,23 @@ test("runTransfer settles records into done, cancelled and error", async () => {
   });
   assert.equal(failed.status, "error");
   assert.equal(failed.error, "boom");
+});
+
+test("parseDomainMapText reads the connection-field pair format leniently", () => {
+  assert.deepEqual(parseDomainMapText("a-bucket=cdn.example.com;\nother:cdn2.example.com"), {
+    "a-bucket": "cdn.example.com",
+    other: "cdn2.example.com",
+  });
+  assert.deepEqual(parseDomainMapText("Bucket = HTTPS://CDN.Example.COM/path/"), { bucket: "cdn.example.com" });
+  // Blank and malformed lines are skipped, not fatal.
+  assert.deepEqual(parseDomainMapText("\n  \nno-separator\n=domain.com\nbucket="), {});
+  assert.deepEqual(parseDomainMapText(""), {});
+  assert.deepEqual(parseDomainMapText(null), {});
+});
+
+test("formatDomainMap round-trips through the text format", () => {
+  const map = { "a-bucket": "cdn.example.com", other: "cdn2.example.com" };
+  assert.deepEqual(parseDomainMapText(formatDomainMap(map)), map);
+  assert.equal(formatDomainMap({}), "");
+  assert.equal(formatDomainMap(null), "");
 });

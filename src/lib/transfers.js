@@ -89,7 +89,7 @@ export async function downloadEntry(entry, { invoke, fileTransfer, onProgress, s
   const key = decodeURIComponent(entry.key);
   const opened = await invoke(
     "qiniu/download/open",
-    { bucket: entry.bucket, key },
+    { bucket: entry.bucket, key, domain: entry.domain || "" },
     { timeoutMs: 120000 }
   );
   const onAbort = () => {

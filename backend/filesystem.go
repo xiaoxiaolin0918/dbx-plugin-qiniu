@@ -312,7 +312,7 @@ func (p *plugin) fsRead(values map[string]any) (any, *dbxpluginsdk.PluginError) 
 	if readBytes > 0 {
 		byteRange = fmt.Sprintf("bytes=0-%d", readBytes-1)
 	}
-	domain, err := client.resolveDomain(ctx, location.bucket, "")
+	domain, err := client.resolveDomain(ctx, location.bucket, stringValue(values["domain"]))
 	if err != nil {
 		return nil, remoteError(err.Error())
 	}

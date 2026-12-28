@@ -78,6 +78,11 @@ const STRINGS = {
     gotoPlaceholder: "https://cdn.example.com//docs/a.jpg 或 docs/2024/",
     gotoHint: "粘贴对象链接、域名/路径或纯路径（自动忽略多余斜杠）；指向文件时打开所在文件夹并选中该文件，文件夹请以 / 结尾。",
     gotoInvalid: "无法解析输入",
+    domainSettings: "域名映射",
+    domainSettingsTip: "为每个空间手动指定访问域名",
+    domainMapPlaceholder: "iipcloud-zhiyi=cdn.zhiyimes.com\n另一个空间=cdn2.example.com",
+    domainMapHint: "每行一条「空间名=域名」（分号分隔亦可）。此处配置优先于连接里配置的域名映射；留空或删除条目后回退到自动解析。保存后立即生效。",
+    domainSaved: "域名映射已保存",
   },
   en: {
     title: "Qiniu Kodo",
@@ -156,6 +161,11 @@ const STRINGS = {
     gotoPlaceholder: "https://cdn.example.com//docs/a.jpg or docs/2024/",
     gotoHint: "Paste an object URL, domain/path or plain path (extra slashes are ignored); a file target opens its folder and selects it, folders end with /.",
     gotoInvalid: "Cannot parse the input",
+    domainSettings: "Domain map",
+    domainSettingsTip: "Configure a hand-picked domain per bucket",
+    domainMapPlaceholder: "bucket-a=cdn.example.com\nbucket-b=cdn2.example.com",
+    domainMapHint: "One \"bucket=domain\" pair per line (semicolons also work). Entries here take priority over the connection's domain map; blank or removed entries fall back to automatic resolution. Changes apply immediately.",
+    domainSaved: "Domain map saved",
   },
 };
 
