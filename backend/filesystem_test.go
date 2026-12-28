@@ -526,3 +526,40 @@ func TestUIListMergesFoldersBeyondPage(t *testing.T) {
 		}
 	}
 }
+
+// Regression: folder walk keys already include the prefix, so building
+// stubs by appending them to the prefix doubled it ("docs/docs/x/") and
+// every folder showed twice on nested levels.
+func TestUIListNestedFolderStubsDoNotDuplicate(t *testing.T) {
+	fake, client := newFilesystemClient(t)
+	fake.put("bucket-a", "docs/协议/readme.md", "x", "text/markdown")
+	fake.put("bucket-a", "docs/keep.txt", "x", "text/plain")
+
+	result, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "docs/", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("qiniu/list nested: %s", pluginError.Message)
+	}
+	rows := fsRows(t, result)
+	folders := 0
+	for _, row := range rows {
+		if row.kind != "directory" {
+			continue
+		}
+		folders++
+		if row.name != "协议" || row.uri != "qiniu://bucket-a/docs/%E5%8D%8F%E8%AE%AE/" {
+			t.Fatalf("unexpected folder entry: %+v", row)
+		}
+	}
+	if folders != 1 {
+		t.Fatalf("folder must appear exactly once, got %d: %+v", folders, rows)
+	}
+	files := 0
+	for _, row := range rows {
+		if row.kind == "file" && row.name == "keep.txt" {
+			files++
+		}
+	}
+	if files != 1 {
+		t.Fatalf("page files must be untouched: %+v", rows)
+	}
+}

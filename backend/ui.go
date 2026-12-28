@@ -52,9 +52,12 @@ func (p *plugin) uiList(values map[string]any) (any, *dbxpluginsdk.PluginError) 
 		for _, entry := range entries {
 			known[entry.URI] = true
 		}
-		base := fsLocation{bucket: bucket, key: prefix}
+		// folder keys are full keys that already include the prefix
+		// ("docs/a/" under prefix "docs/"), so build the stub location
+		// from the key itself — appending it to the prefix would double
+		// it and the stub would no longer match the page entry.
 		for _, folder := range folders {
-			stub := directoryEntry(base.child(folder))
+			stub := directoryEntry(fsLocation{bucket: bucket, key: folder})
 			if !known[stub.URI] {
 				known[stub.URI] = true
 				entries = append(entries, stub)

@@ -262,28 +262,10 @@
       // order pushes them past the current page.
       const result = await bridge().invoke("qiniu/list", params, { timeoutMs: 60000 });
       if (token !== loadToken) return; // a newer load superseded this one
-      const pageEntries = result.entries || [];
-      const folderKeys = result.folders || [];
-      if (folderKeys.length) {
-        const known = new Set(pageEntries.map((item) => item.uri));
-        const stubs = [];
-        for (const key of folderKeys) {
-          const uri = fsUri(key);
-          if (!known.has(uri)) {
-            known.add(uri);
-            stubs.push({
-              kind: "directory",
-              name: safeDecode(key.slice(prefix.length).replace(/\/+$/, "")),
-              uri,
-              size: 0,
-              modifiedAt: "",
-            });
-          }
-        }
-        entries = [...pageEntries, ...stubs];
-      } else {
-        entries = pageEntries;
-      }
+      // qiniu/list already merges the level's complete folder list into
+      // the page, so folders stay visible even when file-heavy key order
+      // pushes them past the requested page.
+      entries = result.entries || [];
       cursor = result.nextCursor || "";
       if (pendingSelect) {
         const wanted = pendingSelect;
