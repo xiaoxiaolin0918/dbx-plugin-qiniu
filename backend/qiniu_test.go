@@ -750,3 +750,18 @@ func TestFormatHelpers(t *testing.T) {
 		t.Errorf("formatPutTime: %s", got)
 	}
 }
+
+// With a delimiter the level's subfolders come back as common prefixes;
+// the list tool must surface them or an AI caller never sees folders.
+func TestListObjectsWithDirectories(t *testing.T) {
+	fake := newFakeQiniu(t)
+	client := newTestClient(t, fake, connectionConfig{})
+	text, failed := callTool(t, client, "list_objects", map[string]any{"delimiter": "/", "limit": 50})
+	mustSucceed(t, "list_objects delimiter", text, failed)
+	if !strings.Contains(text, "directory\ndocs/\n") {
+		t.Errorf("delimiter listing must include the docs/ directory:\n%s", text)
+	}
+	if !strings.Contains(text, "0 objects, 1 directories") {
+		t.Errorf("header should count objects and directories:\n%s", text)
+	}
+}

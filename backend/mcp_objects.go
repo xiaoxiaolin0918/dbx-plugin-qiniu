@@ -173,11 +173,12 @@ func describeObject(key string, fsize int64, mimeType, hash, md5 string, putTime
 	return strings.Join(lines, "\n")
 }
 
-func objectsHeader(bucket, prefix string, count int) string {
+func objectsHeader(bucket, prefix string, objects, directories int) string {
+	count := fmt.Sprintf("%d objects, %d directories", objects, directories)
 	if prefix == "" {
-		return fmt.Sprintf("Qiniu Kodo bucket %q, %d objects", bucket, count)
+		return fmt.Sprintf("Qiniu Kodo bucket %q, %s", bucket, count)
 	}
-	return fmt.Sprintf("Qiniu Kodo bucket %q, prefix %q, %d objects", bucket, prefix, count)
+	return fmt.Sprintf("Qiniu Kodo bucket %q, prefix %q, %s", bucket, prefix, count)
 }
 
 // ---- tool definitions ----
@@ -291,16 +292,28 @@ func mcpListObjects(ctx context.Context, client *qiniuClient, args map[string]an
 	}
 	var builder strings.Builder
 	items := []storage.ListItem{}
+	prefixes := []string{}
 	if result != nil {
 		items = result.Items
+		prefixes = result.CommonPrefixes
 	}
-	header := objectsHeader(bucket, prefix, len(items))
+	header := objectsHeader(bucket, prefix, len(items), len(prefixes))
 	if result != nil && result.Marker != "" {
 		header += fmt.Sprintf(" (more available: call again with marker=%q)", result.Marker)
 	}
 	builder.WriteString(header + "\n")
+	// With a delimiter the level's subfolders exist only as common
+	// prefixes; without them an AI caller never sees the folders.
+	if len(prefixes) > 0 {
+		builder.WriteString("directory\n")
+		for _, folder := range prefixes {
+			builder.WriteString(folder + "\n")
+		}
+	}
 	if len(items) == 0 {
-		builder.WriteString("(no objects)\n")
+		if len(prefixes) == 0 {
+			builder.WriteString("(no objects)\n")
+		}
 		return mcpTextResult(builder.String())
 	}
 	builder.WriteString("key\tsize\tmimeType\tputTime\tstatus\n")
