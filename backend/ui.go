@@ -1,14 +1,72 @@
 package main
 
 import (
+	"strings"
 	"time"
 
 	dbxpluginsdk "github.com/t8y2/dbx/plugins/sdk/go/dbx-plugin-sdk"
 )
 
 // Helpers for the plugin's own workbench that the host's generic file
-// manager does not need: the bucket picker and shareable links. The
-// workbench drives browsing and mutations through the filesystem protocol.
+// manager does not need: the bucket picker, shareable links and the
+// folder-aware listing.
+
+// uiList is the workbench's listing: the same page the filesystem
+// protocol returns, plus every direct subfolder of the level. Qiniu
+// interleaves folders with files in key order, so on file-heavy levels
+// the folders can sit beyond the requested page; merging the complete
+// folder list keeps them all visible without disturbing marker
+// pagination. Workbench mutations invalidate the folder walk, so
+// refreshes reflect them immediately.
+func (p *plugin) uiList(values map[string]any) (any, *dbxpluginsdk.PluginError) {
+	client, pluginError := p.transferClient(values)
+	if pluginError != nil {
+		return nil, pluginError
+	}
+	bucket, err := argBucket(client, values)
+	if err != nil {
+		return nil, invalidParams(err.Error())
+	}
+	prefix := strings.TrimLeft(stringValue(values["prefix"]), "/")
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	limit := intValueOr(values["limit"], 200)
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	ctx, cancel := filesystemContext()
+	defer cancel()
+	entries, nextCursor, err := listLevel(ctx, client, bucket, prefix, strings.TrimSpace(stringValue(values["cursor"])), limit)
+	if err != nil {
+		return nil, remoteError(err.Error())
+	}
+	folders, complete, foldErr := client.listPrefixFolders(ctx, bucket, prefix)
+	if foldErr != nil {
+		complete = false
+	} else {
+		known := map[string]bool{}
+		for _, entry := range entries {
+			known[entry.URI] = true
+		}
+		base := fsLocation{bucket: bucket, key: prefix}
+		for _, folder := range folders {
+			stub := directoryEntry(base.child(folder))
+			if !known[stub.URI] {
+				known[stub.URI] = true
+				entries = append(entries, stub)
+			}
+		}
+	}
+	result := map[string]any{"entries": entries, "foldersComplete": complete}
+	if nextCursor != "" {
+		result["nextCursor"] = nextCursor
+	}
+	return result, nil
+}
 
 func (p *plugin) uiBuckets(values map[string]any) (any, *dbxpluginsdk.PluginError) {
 	client, pluginError := p.transferClient(values)

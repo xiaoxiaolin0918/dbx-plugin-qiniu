@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -433,5 +434,95 @@ func TestFilesystemGuards(t *testing.T) {
 	}
 	if filesystemTimeout >= 30*time.Second {
 		t.Errorf("filesystem calls must answer before the host's 30 s timeout: %s", filesystemTimeout)
+	}
+}
+
+func TestParentPrefix(t *testing.T) {
+	cases := map[string]string{
+		"a/b/c.jpg": "a/b/",
+		"a/b/":      "a/",
+		"root.jpg":  "",
+		"a/":        "",
+		"":          "",
+	}
+	for key, want := range cases {
+		if got := parentPrefix(key); got != want {
+			t.Errorf("parentPrefix(%q) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// A file-heavy level pushes folders past the first page (key order
+// interleaves them), so qiniu/list walks the level separately and merges
+// folder stubs into every page — without duplicating them when the
+// folder also lands on the page naturally.
+func TestUIListMergesFoldersBeyondPage(t *testing.T) {
+	fake, client := newFilesystemClient(t)
+	for index := 0; index < 30; index++ {
+		fake.put("bucket-a", fmt.Sprintf("Fg%03d.jpg", index), "x", "image/jpeg")
+	}
+	fake.put("bucket-a", "zeta/inner.txt", "x", "text/plain")
+
+	result, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("qiniu/list: %s", pluginError.Message)
+	}
+	rows := fsRows(t, result)
+	// The fixture level also carries a docs/ folder; expect the page's 10
+	// files plus both folders merged as stubs.
+	if len(rows) != 12 {
+		t.Fatalf("expected 10 files + 2 merged folders, got %d: %+v", len(rows), rows)
+	}
+	zeta := 0
+	for index, row := range rows {
+		if row.kind != "directory" {
+			continue
+		}
+		if index < 10 {
+			t.Fatalf("stub inserted among the page's files: %+v", rows)
+		}
+		if row.name == "zeta" {
+			zeta++
+			if row.uri != "qiniu://bucket-a/zeta/" {
+				t.Fatalf("unexpected folder stub: %+v", row)
+			}
+		}
+	}
+	if zeta != 1 || result["foldersComplete"] != true {
+		t.Fatalf("folder stubs: %d, foldersComplete: %v", zeta, result["foldersComplete"])
+	}
+	cursor, _ := result["nextCursor"].(string)
+	if cursor == "" {
+		t.Fatalf("a page of 10 out of 31 keys must continue: %v", result["nextCursor"])
+	}
+
+	// Page 2: the stub is merged again, exactly once.
+	page2, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "", "limit": 10, "cursor": cursor})
+	if pluginError != nil {
+		t.Fatalf("page 2: %s", pluginError.Message)
+	}
+	stubs := 0
+	for _, row := range fsRows(t, page2) {
+		if row.name == "zeta" && row.kind == "directory" {
+			stubs++
+		}
+	}
+	if stubs != 1 {
+		t.Fatalf("folder stub must appear exactly once per page, got %d: %+v", stubs, page2)
+	}
+
+	// Deleting the folder invalidates the walk, so a refresh stops
+	// showing the stub immediately.
+	if _, pluginError := fsCall(t, client, "filesystem/delete", map[string]any{"uri": "qiniu://bucket-a/zeta/", "recursive": true}); pluginError != nil {
+		t.Fatalf("delete folder: %s", pluginError.Message)
+	}
+	refreshed, pluginError := fsCall(t, client, "qiniu/list", map[string]any{"bucket": "bucket-a", "prefix": "", "limit": 10})
+	if pluginError != nil {
+		t.Fatalf("refresh: %s", pluginError.Message)
+	}
+	for _, row := range fsRows(t, refreshed) {
+		if row.name == "zeta" {
+			t.Fatalf("deleted folder still merged after invalidation: %+v", refreshed)
+		}
 	}
 }

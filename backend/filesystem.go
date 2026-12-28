@@ -217,60 +217,75 @@ func (p *plugin) fsList(values map[string]any) (any, *dbxpluginsdk.PluginError) 
 		if !location.isDirectory() {
 			return nil, invalidParams("Qiniu filesystem URI is a file, not a directory: " + location.uri())
 		}
-		result, err := client.listObjects(ctx, location.bucket, location.key, "/", cursor, limit)
+		page, marker, err := listLevel(ctx, client, location.bucket, location.key, cursor, limit)
 		if err != nil {
 			return nil, remoteError(err.Error())
 		}
-		seen := map[string]bool{}
-		addDirectory := func(name string) {
-			seen[name] = true
-			entries = append(entries, directoryEntry(location.child(name+"/")))
-		}
-		for _, prefix := range result.CommonPrefixes {
-			name := strings.TrimSuffix(strings.TrimPrefix(prefix, location.key), "/")
-			if name == "" || seen[name] {
-				continue
-			}
-			addDirectory(name)
-		}
-		for _, item := range result.Items {
-			if item.Key == location.key {
-				continue // the directory's own marker object
-			}
-			name := strings.TrimPrefix(item.Key, location.key)
-			directory := strings.HasSuffix(name, "/")
-			// A nested item means the server did not collapse it into a
-			// common prefix; show its top-level folder instead.
-			if index := strings.Index(name, "/"); index >= 0 {
-				name, directory = name[:index], true
-			}
-			name = strings.TrimSuffix(name, "/")
-			if name == "" || seen[name] {
-				continue
-			}
-			if directory {
-				addDirectory(name)
-				continue
-			}
-			seen[name] = true
-			entries = append(entries, fileEntry(location.child(name), item.Fsize, item.MimeType, item.PutTime))
-		}
-		nextCursor = result.Marker
-		// Qiniu's limit counts prefixes and items together, but the host
-		// rejects a page longer than the requested limit, so trim and
-		// continue from the last entry kept.
-		if len(entries) > limit {
-			kept := entries[limit-1]
-			entries = entries[:limit]
-			resume, _ := parseFSURI(kept.URI)
-			nextCursor = resume.key
-		}
+		entries = page
+		nextCursor = marker
 	}
 	result := map[string]any{"entries": entries}
 	if nextCursor != "" {
 		result["nextCursor"] = nextCursor
 	}
 	return result, nil
+}
+
+// listLevel lists one directory level of a bucket with the delimiter and
+// returns the page entries plus the continuation marker. Shared by the
+// host's filesystem/list and the workbench's qiniu/list.
+func listLevel(ctx context.Context, client *qiniuClient, bucket, prefix, cursor string, limit int) ([]fsEntry, string, error) {
+	result, err := client.listObjects(ctx, bucket, prefix, "/", cursor, limit)
+	if err != nil {
+		return nil, "", err
+	}
+	entries := make([]fsEntry, 0, limit)
+	seen := map[string]bool{}
+	base := fsLocation{bucket: bucket, key: prefix}
+	addDirectory := func(name string) {
+		seen[name] = true
+		entries = append(entries, directoryEntry(base.child(name+"/")))
+	}
+	for _, folder := range result.CommonPrefixes {
+		name := strings.TrimSuffix(strings.TrimPrefix(folder, prefix), "/")
+		if name == "" || seen[name] {
+			continue
+		}
+		addDirectory(name)
+	}
+	for _, item := range result.Items {
+		if item.Key == prefix {
+			continue // the directory's own marker object
+		}
+		name := strings.TrimPrefix(item.Key, prefix)
+		directory := strings.HasSuffix(name, "/")
+		// A nested item means the server did not collapse it into a
+		// common prefix; show its top-level folder instead.
+		if index := strings.Index(name, "/"); index >= 0 {
+			name, directory = name[:index], true
+		}
+		name = strings.TrimSuffix(name, "/")
+		if name == "" || seen[name] {
+			continue
+		}
+		if directory {
+			addDirectory(name)
+			continue
+		}
+		seen[name] = true
+		entries = append(entries, fileEntry(base.child(name), item.Fsize, item.MimeType, item.PutTime))
+	}
+	nextCursor := result.Marker
+	// Qiniu's limit counts prefixes and items together, but the host
+	// rejects a page longer than the requested limit, so trim and
+	// continue from the last entry kept.
+	if len(entries) > limit {
+		kept := entries[limit-1]
+		entries = entries[:limit]
+		resume, _ := parseFSURI(kept.URI)
+		nextCursor = resume.key
+	}
+	return entries, nextCursor, nil
 }
 
 // ---- filesystem/read ----
@@ -414,6 +429,7 @@ func (p *plugin) fsCreateDirectory(values map[string]any) (any, *dbxpluginsdk.Pl
 	if _, err := client.uploadObject(ctx, location.bucket, location.key, uploadSource{content: []byte{}, size: 0}, directoryContentType, true); err != nil {
 		return nil, remoteError(err.Error())
 	}
+	client.invalidateFolders(location.bucket, parentPrefix(location.key))
 	return map[string]any{"success": true, "message": "Directory created", "entry": directoryEntry(location)}, nil
 }
 
@@ -473,6 +489,7 @@ func (p *plugin) fsDelete(values map[string]any) (any, *dbxpluginsdk.PluginError
 		if len(results) == 0 || results[0].Code != 200 {
 			return nil, remoteError(fmt.Sprintf("Qiniu object not found: %s/%s", location.bucket, location.key))
 		}
+		client.invalidateFolders(location.bucket, parentPrefix(location.key))
 		return map[string]any{"success": true, "message": "Deleted " + location.key}, nil
 	}
 
@@ -490,6 +507,7 @@ func (p *plugin) fsDelete(values map[string]any) (any, *dbxpluginsdk.PluginError
 	if err := deleteKeys(ctx, client, location.bucket, keys); err != nil {
 		return nil, remoteError(err.Error())
 	}
+	client.invalidateFolders(location.bucket, parentPrefix(location.key))
 	return map[string]any{"success": true, "message": fmt.Sprintf("Deleted %d objects under %s", len(keys), location.key)}, nil
 }
 
@@ -537,6 +555,8 @@ func (p *plugin) fsRename(values map[string]any) (any, *dbxpluginsdk.PluginError
 			return nil, remoteError(err.Error())
 		}
 		info := stats[0].Data
+		client.invalidateFolders(source.bucket, parentPrefix(source.key))
+		client.invalidateFolders(target.bucket, parentPrefix(target.key))
 		return map[string]any{"success": true, "message": "Renamed to " + target.key, "entry": fileEntry(target, info.Fsize, info.MimeType, info.PutTime)}, nil
 	}
 
@@ -567,6 +587,8 @@ func (p *plugin) fsRename(values map[string]any) (any, *dbxpluginsdk.PluginError
 	if err := deleteKeys(ctx, client, source.bucket, keys); err != nil {
 		return nil, remoteError(err.Error())
 	}
+	client.invalidateFolders(source.bucket, parentPrefix(source.key))
+	client.invalidateFolders(target.bucket, parentPrefix(target.key))
 	return map[string]any{"success": true, "message": fmt.Sprintf("Renamed %d objects to %s", len(keys), target.key), "entry": directoryEntry(target)}, nil
 }
 

@@ -79,7 +79,19 @@ type qiniuClient struct {
 
 	domainsMu       sync.RWMutex
 	domainsByBucket map[string][]storage.DomainInfo
+
+	foldersMu    sync.Mutex
+	foldersByDir map[string]folderCache
 }
+
+// folderCache holds one completed folder walk for a directory level.
+type folderCache struct {
+	folders  []string // full keys with a trailing slash, sorted
+	complete bool
+	expires  time.Time
+}
+
+const folderCacheTTL = time.Minute
 
 func parseConnectionConfig(values map[string]any) (connectionConfig, *dbxpluginsdk.PluginError) {
 	connection, _ := values["connection"].(map[string]any)
@@ -204,6 +216,7 @@ func newQiniuClient(configuration connectionConfig) *qiniuClient {
 		regionByBucket:  map[string]*storage.Region{},
 		privateByBucket: map[string]bool{},
 		domainsByBucket: map[string][]storage.DomainInfo{},
+		foldersByDir:    map[string]folderCache{},
 	}
 }
 
@@ -382,6 +395,77 @@ func (c *qiniuClient) bucketDomains(ctx context.Context, bucket string) ([]stora
 	c.domainsByBucket[bucket] = domains
 	c.domainsMu.Unlock()
 	return domains, nil
+}
+
+// listPrefixFolders walks one directory level to the end (delimiter
+// listing) and returns every direct subfolder as a full key with a
+// trailing slash. Folders and files interleave in key order, so on
+// file-heavy levels the folders can sit beyond the workbench's page;
+// the workbench fetches the complete folder list separately and merges
+// it. The walk is capped and cached briefly so huge levels and page
+// flips stay cheap; complete reports whether the walk finished.
+func (c *qiniuClient) listPrefixFolders(ctx context.Context, bucket, prefix string) ([]string, bool, error) {
+	cacheKey := bucket + "\n" + prefix
+	c.foldersMu.Lock()
+	cached, ok := c.foldersByDir[cacheKey]
+	c.foldersMu.Unlock()
+	if ok && time.Now().Before(cached.expires) {
+		return cached.folders, cached.complete, nil
+	}
+	const (
+		folderWalkLimit = 1000
+		folderWalkCap   = 200000 // entries scanned across pages
+	)
+	folders := []string{}
+	complete := true
+	marker := ""
+	scanned := 0
+	var walkErr error
+	for {
+		result, err := c.listObjects(ctx, bucket, prefix, "/", marker, folderWalkLimit)
+		if err != nil {
+			walkErr = err
+			complete = false
+			break
+		}
+		folders = append(folders, result.CommonPrefixes...)
+		scanned += len(result.CommonPrefixes) + len(result.Items)
+		marker = result.Marker
+		if marker == "" {
+			break
+		}
+		if scanned >= folderWalkCap {
+			complete = false
+			break
+		}
+	}
+	if walkErr != nil {
+		return nil, false, walkErr
+	}
+	sort.Strings(folders)
+	c.foldersMu.Lock()
+	c.foldersByDir[cacheKey] = folderCache{folders: folders, complete: complete, expires: time.Now().Add(folderCacheTTL)}
+	c.foldersMu.Unlock()
+	return folders, complete, nil
+}
+
+// invalidateFolders drops the cached folder walk for one level so a
+// just-applied mutation shows up on the next refresh.
+func (c *qiniuClient) invalidateFolders(bucket, prefix string) {
+	c.foldersMu.Lock()
+	delete(c.foldersByDir, bucket+"\n"+prefix)
+	c.foldersMu.Unlock()
+}
+
+// parentPrefix returns the directory level a key lives in: "a/b/c.jpg"
+// and "a/b/" both live in "a/", a root-level key lives in "".
+func parentPrefix(key string) string {
+	trimmed := strings.TrimSuffix(key, "/")
+	index := strings.LastIndex(trimmed, "/")
+	if index < 0 {
+		return ""
+	}
+	return trimmed[:index+1]
 }
 
 // listBucketDomains calls GET /v3/domains with a QBox management token.
