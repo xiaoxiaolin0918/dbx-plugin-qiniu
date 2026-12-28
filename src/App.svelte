@@ -53,6 +53,11 @@
   let toast = $state("");
   let toastTimer = 0;
   let pendingSelect = "";
+  // Client-side substring filter over the loaded page.
+  let filter = $state("");
+  // Guards concurrent filesystem/list calls (bucket switch vs. page size
+  // change vs. refresh): a stale response must never overwrite the list.
+  let loadToken = 0;
 
   const FILE_TYPES = [
     { test: /\.(jpe?g|png|gif|webp|bmp|svg|ico|avif)$/i, icon: "image", color: "#8b5cf6" },
@@ -64,6 +69,10 @@
 
   const breadcrumbSegments = $derived(prefix === "" ? [] : prefix.replace(/\/+$/, "").split("/"));
   const visibleEntries = $derived(sortEntries(entries, sortKey, sortDir));
+  const filteredEntries = $derived.by(() => {
+    const needle = filter.trim().toLowerCase();
+    return needle === "" ? visibleEntries : visibleEntries.filter((item) => item.name.toLowerCase().includes(needle));
+  });
   // Domains are bucket-scoped. The hand-configured map wins, then the
   // bucket's bound list, and the connection's configured domain backs the
   // default bucket and any bucket whose bound list came back empty.
@@ -82,6 +91,66 @@
     toast = message;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast = ""), 2600);
+  }
+
+  // ---- keyboard & focus ----
+
+  function isTypingTarget(target) {
+    const tag = target?.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable;
+  }
+
+  function moveSelection(delta) {
+    if (filteredEntries.length === 0) return;
+    const index = filteredEntries.findIndex((item) => item.uri === selected?.uri);
+    const next = index < 0
+      ? delta > 0 ? 0 : filteredEntries.length - 1
+      : Math.min(filteredEntries.length - 1, Math.max(0, index + delta));
+    select(filteredEntries[next]);
+    requestAnimationFrame(() => document.querySelector(".row.selected")?.scrollIntoView({ block: "nearest" }));
+  }
+
+  // Global shortcuts. Escape always closes a dialog; otherwise keys drive
+  // the file list — unless the user is typing in a field.
+  function handleKeydown(event) {
+    if (phase !== "ready") return;
+    if (event.key === "Escape") {
+      if (dialog) {
+        dialog = null;
+        return;
+      }
+      if (isTypingTarget(event.target)) return;
+      selected = null;
+      clearPreview();
+      return;
+    }
+    if (dialog || isTypingTarget(event.target)) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveSelection(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter") {
+      if (selected?.kind === "directory") enter(selected);
+    } else if (event.key === "Backspace") {
+      event.preventDefault();
+      goUp();
+    } else if (event.key === "Delete") {
+      if (selected && !readOnly && !busy) askDelete();
+    } else if (event.key === "F2") {
+      if (selected && !readOnly && !busy) askRename();
+    }
+  }
+
+  // Dialog action: focus the field on open, selecting its content so the
+  // first keystroke replaces it (caret at the end for textareas).
+  function autofocus(node) {
+    requestAnimationFrame(() => {
+      node.focus();
+      if (node.tagName === "TEXTAREA") {
+        node.selectionStart = node.selectionEnd = node.value.length;
+      } else if (typeof node.select === "function") {
+        node.select();
+      }
+    });
   }
 
   function fsUri(key) {
@@ -146,6 +215,7 @@
   // onto a stack, "prev" pops it, "refresh" refetches the current page in
   // place after uploads, deletes and renames.
   async function load(operation) {
+    const token = ++loadToken;
     if (!bucket && !prefix) {
       entries = [];
       cursor = "";
@@ -186,6 +256,7 @@
     if (marker) params.cursor = marker;
     try {
       const result = await bridge().invoke("filesystem/list", params, { timeoutMs: 60000 });
+      if (token !== loadToken) return; // a newer load superseded this one
       entries = result.entries || [];
       cursor = result.nextCursor || "";
       if (pendingSelect) {
@@ -194,6 +265,7 @@
         if (entry) select(entry);
       }
     } catch (cause) {
+      if (token !== loadToken) return;
       listError = String(cause?.message || cause);
       // Roll the page state back so the pager still matches what is shown.
       if (operation === "next") {
@@ -362,6 +434,10 @@
   }
 
   async function queueUpload(handle, relativePath, overwrite) {
+    if (readOnly) {
+      showToast(t("readOnlyHint"));
+      return;
+    }
     try {
       buildUploadKey(prefix, relativePath);
     } catch (cause) {
@@ -513,14 +589,18 @@
   async function askLink() {
     if (!selected || selected.kind !== "file") return;
     dialog = { kind: "link", loading: true, url: "", private: false, expiresAt: "" };
+    const current = dialog;
     try {
       const result = await bridge().invoke(
         "qiniu/link",
         { connectionId, bucket, key: entryKey(selected), expires_secs: 3600, domain: uiDomainMap[bucket] || "" },
         { timeoutMs: 60000 }
       );
+      // The dialog may have been closed (Esc / backdrop) while loading.
+      if (dialog !== current) return;
       dialog = { kind: "link", loading: false, url: result.url, private: result.private, expiresAt: result.expiresAt };
     } catch (cause) {
+      if (dialog !== current) return;
       dialog = null;
       showToast(`${t("linkUnavailable")}: ${String(cause?.message || cause)}`);
     }
@@ -625,6 +705,7 @@
       if (detail.theme) applyTheme(detail.theme);
     };
     document.addEventListener("dbx-plugin-env", onEnv);
+    window.addEventListener("keydown", handleKeydown);
     plugin.ready.then(() => {
       void loadConnection();
       installDropListener();
@@ -632,6 +713,7 @@
     return () => {
       offContext?.();
       document.removeEventListener("dbx-plugin-env", onEnv);
+      window.removeEventListener("keydown", handleKeydown);
       clearTimeout(toastTimer);
     };
   });
@@ -680,14 +762,17 @@
         <button
           class="domain-chip"
           type="button"
-          title={chipDomains.join("\n")}
+          title={`${chipDomains.join("\n")}\n${t("domainChipTip")}`}
           onclick={() => void copyText(chipDomains[0], t("domainCopied"))}
         >🔗 {chipDomains[0]}</button>
       {:else if chipDomains !== null}
         <span class="domain-chip muted">{t("noDomain")}</span>
       {/if}
       <span class="spacer"></span>
-      <span class="muted small">{t("itemsCount", { count: entries.length })}</span>
+      {#if entries.length > 0}
+        <input class="filter" type="search" bind:value={filter} placeholder={t("filterPlaceholder")} spellcheck="false" onkeydown={(event) => event.key === "Escape" && (filter = "")} />
+      {/if}
+      <span class="muted small">{t("itemsCount", { count: filter.trim() ? `${filteredEntries.length}/${entries.length}` : entries.length })}</span>
     </nav>
 
     <div class="columns">
@@ -696,9 +781,22 @@
         {#if loading}
           <div class="placeholder muted">{t("loading")}</div>
         {:else if listError}
-          <div class="placeholder error-text">{listError}</div>
+          <div class="placeholder error-text">
+            <div>
+              <p>{listError}</p>
+              <div class="empty-actions"><button class="btn" type="button" onclick={() => void load("reset")}>{t("retry")}</button></div>
+            </div>
+          </div>
         {:else if entries.length === 0}
-          <div class="placeholder muted">{t("emptyDirectory")}</div>
+          <div class="placeholder muted">
+            <div>
+              <p>{t("emptyDirectory")}</p>
+              <div class="empty-actions">
+                <button class="btn" type="button" disabled={!canTransferFiles || readOnly} onclick={() => void startPickUpload()}>⬆ {t("upload")}</button>
+                <button class="btn" type="button" disabled={readOnly} onclick={() => void askMkdir()}>{t("newFolder")}</button>
+              </div>
+            </div>
+          </div>
         {:else}
           <div class="head-row row">
             <button class="col-name head-btn" type="button" onclick={() => toggleSort("name")}>{t("name")}{sortMark("name")}</button>
@@ -706,12 +804,13 @@
             <button class="col-time head-btn" type="button" onclick={() => toggleSort("time")}>{t("modified")}{sortMark("time")}</button>
           </div>
           <div class="rows">
-            {#each visibleEntries as entry (entry.uri)}
+            {#each filteredEntries as entry (entry.uri)}
               <div
                 class="row"
                 class:selected={selected?.uri === entry.uri}
                 role="button"
                 tabindex="0"
+                aria-selected={selected?.uri === entry.uri}
                 onclick={() => select(entry)}
                 ondblclick={() => enter(entry)}
                 onkeydown={(event) => (event.key === "Enter" ? (entry.kind === "directory" ? enter(entry) : select(entry)) : null)}
@@ -783,8 +882,9 @@
     {#if selected}
       <footer class="actions">
         <span class="muted selection-name" title={entryKey(selected)}>{selected.name}</span>
-        <button class="btn" type="button" disabled={selected.kind !== "file" || !canTransferFiles} onclick={() => void startDownload()}>⬇ {t("download")}</button>
-        <button class="btn" type="button" disabled={selected.kind !== "file"} onclick={() => void askLink()}>{t("copyLink")}</button>
+        <button class="btn" type="button" title={entryKey(selected)} onclick={() => void copyText(entryKey(selected), t("pathCopied"))}>{t("copyPath")}</button>
+        <button class="btn" type="button" disabled={selected.kind !== "file" || !canTransferFiles} title={selected.kind !== "file" ? t("fileOnlyHint") : ""} onclick={() => void startDownload()}>⬇ {t("download")}</button>
+        <button class="btn" type="button" disabled={selected.kind !== "file"} title={selected.kind !== "file" ? t("fileOnlyHint") : ""} onclick={() => void askLink()}>{t("copyLink")}</button>
         <button class="btn" type="button" disabled={readOnly} onclick={askRename}>{t("rename")}</button>
         <button class="btn danger" type="button" disabled={readOnly || busy} onclick={askDelete}>{t("delete")}</button>
       </footer>
@@ -826,7 +926,7 @@
   {/if}
 
   {#if dialog?.kind === "delete"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal">
         <h3>{t("delete")}</h3>
         <p>{format(dialog.entry.kind === "directory" ? text.confirmDeleteFolder : text.confirmDeleteFile, { name: dialog.entry.name })}</p>
@@ -837,7 +937,7 @@
       </div>
     </div>
   {:else if dialog?.kind === "overwrite"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal">
         <h3>{t("overwriteTitle")}</h3>
         <p>{t("overwriteQuestion", { name: safeDecode(dialog.relativePath.split("/").pop() || dialog.relativePath) })}</p>
@@ -848,10 +948,10 @@
       </div>
     </div>
   {:else if dialog?.kind === "rename"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal">
         <h3>{t("rename")}</h3>
-        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("newName")} />
+        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("newName")} use:autofocus onkeydown={(event) => event.key === "Enter" && void confirmRename()} />
         <p class="muted small">{t("renameHint")}</p>
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
@@ -860,10 +960,10 @@
       </div>
     </div>
   {:else if dialog?.kind === "mkdir"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal">
         <h3>{t("newFolder")}</h3>
-        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("folderName")} onkeydown={(event) => event.key === "Enter" && void confirmMkdir()} />
+        <input class="field" bind:value={dialog.value} spellcheck="false" placeholder={t("folderName")} use:autofocus onkeydown={(event) => event.key === "Enter" && void confirmMkdir()} />
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
           <button class="btn" type="button" disabled={busy} onclick={() => void confirmMkdir()}>{t("create")}</button>
@@ -871,10 +971,10 @@
       </div>
     </div>
   {:else if dialog?.kind === "goto"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal wide">
         <h3>{t("goto")}</h3>
-        <input class="field mono" bind:value={dialog.value} spellcheck="false" placeholder={t("gotoPlaceholder")} onkeydown={(event) => event.key === "Enter" && void confirmGoto()} />
+        <input class="field mono" bind:value={dialog.value} spellcheck="false" placeholder={t("gotoPlaceholder")} use:autofocus onkeydown={(event) => event.key === "Enter" && void confirmGoto()} />
         <p class="muted small">{t("gotoHint")}</p>
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
@@ -883,7 +983,7 @@
       </div>
     </div>
   {:else if dialog?.kind === "link"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal wide">
         <h3>{t("link")}</h3>
         {#if dialog.loading}
@@ -891,7 +991,7 @@
         {:else}
           <p class="muted small">{dialog.private ? t("linkPrivate", { expires: dialog.expiresAt }) : t("linkPublic")}</p>
           <div class="link-row">
-            <input class="field mono" readonly value={dialog.url} onfocus={(event) => event.target.select()} />
+            <input class="field mono" readonly value={dialog.url} use:autofocus onfocus={(event) => event.target.select()} />
             <button class="btn" type="button" onclick={() => void copyLink()}>{t("copyLink")}</button>
           </div>
           <div class="modal-actions">
@@ -901,10 +1001,10 @@
       </div>
     </div>
   {:else if dialog?.kind === "domains"}
-    <div class="modal-backdrop">
+    <div class="modal-backdrop" onclick={(event) => event.target === event.currentTarget && (dialog = null)}>
       <div class="modal wide">
         <h3>{t("domainSettings")}</h3>
-        <textarea class="field mono domain-map" bind:value={dialog.value} rows={7} spellcheck="false" placeholder={t("domainMapPlaceholder")}></textarea>
+        <textarea class="field mono domain-map" bind:value={dialog.value} rows={7} spellcheck="false" placeholder={t("domainMapPlaceholder")} use:autofocus></textarea>
         <p class="muted small">{t("domainMapHint")}</p>
         <div class="modal-actions">
           <button class="btn" type="button" onclick={() => (dialog = null)}>{t("cancel")}</button>
@@ -992,6 +1092,14 @@
     overflow: auto; position: relative;
   }
   .placeholder { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  .placeholder p { margin: 0 0 10px; }
+  .empty-actions { display: flex; justify-content: center; gap: 8px; }
+  .filter {
+    width: 150px; font: inherit; font-size: 12px; padding: 3px 8px; border-radius: 6px;
+    border: 1px solid var(--color-border, #e5e5e5);
+    background: var(--color-background, #fff); color: inherit;
+  }
+  .filter:focus { outline: none; border-color: var(--color-accent, #888); }
 
   .head-row { position: sticky; top: 0; z-index: 1; background: var(--color-background, #fff); border-bottom: 1px solid var(--color-border, #e5e5e5); font-size: 11px; }
   .head-row span { color: var(--color-muted-foreground, #777); font-weight: 500; }

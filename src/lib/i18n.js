@@ -83,6 +83,11 @@ const STRINGS = {
     domainMapPlaceholder: "iipcloud-zhiyi=cdn.zhiyimes.com\n另一个空间=cdn2.example.com",
     domainMapHint: "每行一条「空间名=域名」（分号分隔亦可）。此处配置优先于连接里配置的域名映射；留空或删除条目后回退到自动解析。保存后立即生效。",
     domainSaved: "域名映射已保存",
+    filterPlaceholder: "搜索当前页…",
+    copyPath: "复制路径",
+    pathCopied: "路径已复制",
+    fileOnlyHint: "仅对文件可用，请先选择一个文件",
+    domainChipTip: "点击复制第一个域名；工具栏「域名映射」可编辑",
   },
   en: {
     title: "Qiniu Kodo",
@@ -166,6 +171,11 @@ const STRINGS = {
     domainMapPlaceholder: "bucket-a=cdn.example.com\nbucket-b=cdn2.example.com",
     domainMapHint: "One \"bucket=domain\" pair per line (semicolons also work). Entries here take priority over the connection's domain map; blank or removed entries fall back to automatic resolution. Changes apply immediately.",
     domainSaved: "Domain map saved",
+    filterPlaceholder: "Filter this page…",
+    copyPath: "Copy path",
+    pathCopied: "Path copied",
+    fileOnlyHint: "Files only — select a file first",
+    domainChipTip: "Click to copy the first domain; edit via Domain map in the toolbar",
   },
 };
 
