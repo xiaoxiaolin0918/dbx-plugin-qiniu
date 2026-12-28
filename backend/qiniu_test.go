@@ -258,10 +258,10 @@ func TestParseConnectionConfig(t *testing.T) {
 	}{
 		{raw: "Bucket-B=CDN.Ex.com", expected: map[string]string{"bucket-b": "cdn.ex.com"}},
 		{raw: "abc= x1.com ; def : x2.com", expected: map[string]string{"abc": "x1.com", "def": "x2.com"}},
-		{raw: "abc=x.com\nb=y.com", expected: map[string]string{"abc": "x.com", "b": "y.com"}},
+		{raw: "abc=x.com\nbkt=y.com", expected: map[string]string{"abc": "x.com", "bkt": "y.com"}},
 		{raw: "abc=", fail: "must be bucket=domain"},
 		{raw: "nonsense", fail: "must be bucket=domain"},
-		{raw: "abc=x.com;1bad=y.com", fail: "invalid bucket"},
+		{raw: "abc=x.com;ab=y.com", fail: "invalid bucket"},
 	}
 	for _, mapCase := range mapCases {
 		values := map[string]any{"connection": map[string]any{
